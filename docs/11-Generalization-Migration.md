@@ -38,3 +38,40 @@ Se aplicó el esquema y la migración dos veces sobre PostgreSQL 18 temporal con
 datos sintéticos. La segunda ejecución insertó cero registros y mantuvo una sola
 convocatoria, postulación, asociación de envío, actividad, recurso, persona,
 inscripción y evento de migración.
+
+## Validación con copia de producción anonimizada
+
+El 30/11/2026 se generó una salva nueva de producción, se verificó con
+`pg_restore --list` y se restauró en una instancia PostgreSQL temporal local.
+La copia original se eliminó después de ejecutar
+`002-anonymize-local-validation.sql`. Solo se conservó fuera del repositorio el
+dump anonimizado.
+
+Conteos de origen observados:
+
+- 275 candidatos y 275 envíos.
+- 59 registros de participantes.
+- 4 talleres.
+- 127 asociaciones históricas de materiales.
+
+Resultado de la migración:
+
+- 275 postulaciones con sus envíos asociados.
+- 4 actividades.
+- 32 recursos únicos después de deduplicar URLs.
+- 311 personas.
+- 114 inscripciones en actividades.
+
+Las comprobaciones de anonimización confirmaron cero correos no sintéticos en
+candidatos y registros, cero RAW sin sustituir, cero referencias documentales
+originales, cero valores de auditoría sin anonimizar y cero usuarios conservados.
+La aplicación arrancó contra esa base y devolvió los mismos conteos mediante sus
+APIs administrativas.
+
+El script de anonimización exige explícitamente:
+
+```text
+PGOPTIONS=-c fdf.environment=LOCAL_VALIDATION
+```
+
+Sin esa marca aborta la transacción para impedir su uso accidental en producción.
