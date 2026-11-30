@@ -554,6 +554,191 @@ class PostgresRepository {
     }
   }
 
+  async listActivities() {
+    const [activities, agenda, links] = await Promise.all([
+      this.pool.query('select * from activities order by starts_at nulls last, title'),
+      this.pool.query('select * from activity_agenda_items order by activity_id, position'),
+      this.pool.query(`select ar.*, row_to_json(lr) as resource
+        from activity_resources ar join library_resources lr on lr.library_resource_id = ar.library_resource_id
+        order by ar.activity_id, ar.position, lr.title`),
+    ]);
+    return activities.rows.map(activity => ({
+      ...activity,
+      agenda: agenda.rows.filter(item => item.activity_id === activity.activity_id),
+      resources: links.rows.filter(item => item.activity_id === activity.activity_id),
+    }));
+  }
+
+  async saveActivity(payload, { actor } = {}) {
+    const title = String(payload.title || '').trim();
+    if (!title) throw repositoryError(400, 'INVALID_ACTIVITY', 'Activity title is required.');
+    const now = new Date().toISOString();
+    const activityId = payload.activity_id || `activity_${hash(`${title}|${now}`)}`;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const previous = await client.query('select * from activities where activity_id = $1 for update', [activityId]);
+      const old = previous.rows[0] || {};
+      const result = await client.query(
+        `insert into activities (
+          activity_id, activity_type, title, description, status, region, venue, room,
+          starts_at, ends_at, timezone, modality, meeting_url, public_visible,
+          created_at, created_by, updated_at, updated_by
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$15,$16)
+        on conflict (activity_id) do update set
+          activity_type=excluded.activity_type, title=excluded.title, description=excluded.description,
+          status=excluded.status, region=excluded.region, venue=excluded.venue, room=excluded.room,
+          starts_at=excluded.starts_at, ends_at=excluded.ends_at, timezone=excluded.timezone,
+          modality=excluded.modality, meeting_url=excluded.meeting_url,
+          public_visible=excluded.public_visible, updated_at=excluded.updated_at, updated_by=excluded.updated_by
+        returning *`,
+        [activityId, payload.activity_type || old.activity_type || 'WORKSHOP', title,
+          String(payload.description ?? old.description ?? ''), payload.status || old.status || 'DRAFT',
+          String(payload.region ?? old.region ?? ''), String(payload.venue ?? old.venue ?? ''),
+          String(payload.room ?? old.room ?? ''), payload.starts_at ?? old.starts_at ?? null,
+          payload.ends_at ?? old.ends_at ?? null, payload.timezone || old.timezone || 'America/Havana',
+          String(payload.modality ?? old.modality ?? ''), String(payload.meeting_url ?? old.meeting_url ?? ''),
+          payload.public_visible ?? old.public_visible ?? false, now, actor || 'ADMIN'],
+      );
+      await insertAuditEvent(client, {
+        action: previous.rowCount ? 'ACTIVITY_UPDATED' : 'ACTIVITY_CREATED', entityType: 'Activity',
+        entityId: activityId, actor, previousValue: previous.rows[0] || null,
+        newValue: result.rows[0], reason: 'Activity saved.',
+      });
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (error) {
+      await client.query('ROLLBACK'); throw error;
+    } finally { client.release(); }
+  }
+
+  async replaceActivityAgenda(activityId, items, { actor } = {}) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const exists = await client.query('select activity_id from activities where activity_id = $1', [activityId]);
+      if (!exists.rowCount) throw repositoryError(404, 'ACTIVITY_NOT_FOUND', 'Activity not found.');
+      const previous = await client.query('select * from activity_agenda_items where activity_id = $1 order by position', [activityId]);
+      await client.query('delete from activity_agenda_items where activity_id = $1', [activityId]);
+      const saved = [];
+      const now = new Date().toISOString();
+      for (const [index, item] of (items || []).entries()) {
+        if (!String(item.title || '').trim()) continue;
+        const result = await client.query(
+          `insert into activity_agenda_items (
+            activity_agenda_item_id, activity_id, position, time_range, title, description, updated_at, updated_by
+          ) values ($1,$2,$3,$4,$5,$6,$7,$8) returning *`,
+          [`activity_agenda_${hash(`${activityId}|${index + 1}|${item.title}`)}`, activityId, index + 1,
+            String(item.time_range || ''), String(item.title).trim(), String(item.description || ''), now, actor || 'ADMIN'],
+        );
+        saved.push(result.rows[0]);
+      }
+      await insertAuditEvent(client, {
+        action: 'ACTIVITY_AGENDA_REPLACED', entityType: 'Activity', entityId: activityId, actor,
+        previousValue: previous.rows, newValue: saved, reason: 'Activity agenda replaced.',
+      });
+      await client.query('COMMIT');
+      return saved;
+    } catch (error) {
+      await client.query('ROLLBACK'); throw error;
+    } finally { client.release(); }
+  }
+
+  async listLibrary() {
+    const [folders, resources] = await Promise.all([
+      this.pool.query('select * from library_folders order by position, name'),
+      this.pool.query('select * from library_resources order by title'),
+    ]);
+    return { folders: folders.rows, resources: resources.rows };
+  }
+
+  async createLibraryFolder(payload, { actor } = {}) {
+    const name = String(payload.name || '').trim();
+    if (!name) throw repositoryError(400, 'INVALID_LIBRARY_FOLDER', 'Folder name is required.');
+    const now = new Date().toISOString();
+    const folderId = payload.library_folder_id || `folder_${hash(`${payload.parent_folder_id || 'root'}|${name}`)}`;
+    try {
+      const result = await this.pool.query(
+        `insert into library_folders (
+          library_folder_id, parent_folder_id, name, description, position, visible,
+          created_at, created_by, updated_at, updated_by
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$7,$8) returning *`,
+        [folderId, payload.parent_folder_id || null, name, String(payload.description || ''),
+          Number(payload.position) || 0, payload.visible !== false, now, actor || 'ADMIN'],
+      );
+      return result.rows[0];
+    } catch (error) {
+      if (error.code === '23503') throw repositoryError(404, 'PARENT_FOLDER_NOT_FOUND', 'Parent folder not found.');
+      if (error.code === '23505') throw repositoryError(409, 'LIBRARY_FOLDER_EXISTS', 'Folder already exists.');
+      throw error;
+    }
+  }
+
+  async saveLibraryResource(payload, { actor } = {}) {
+    const title = String(payload.title || '').trim();
+    if (!title) throw repositoryError(400, 'INVALID_LIBRARY_RESOURCE', 'Resource title is required.');
+    const now = new Date().toISOString();
+    const resourceId = payload.library_resource_id || `resource_${hash(`${title}|${now}`)}`;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const previous = await client.query('select * from library_resources where library_resource_id = $1 for update', [resourceId]);
+      const old = previous.rows[0] || {};
+      const result = await client.query(
+        `insert into library_resources (
+          library_resource_id, library_folder_id, title, description, resource_type,
+          original_name, storage_reference, public_url, version_label, status, visible,
+          created_at, created_by, updated_at, updated_by
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$12,$13)
+        on conflict (library_resource_id) do update set
+          library_folder_id=excluded.library_folder_id, title=excluded.title,
+          description=excluded.description, resource_type=excluded.resource_type,
+          original_name=excluded.original_name, storage_reference=excluded.storage_reference,
+          public_url=excluded.public_url, version_label=excluded.version_label,
+          status=excluded.status, visible=excluded.visible,
+          updated_at=excluded.updated_at, updated_by=excluded.updated_by
+        returning *`,
+        [resourceId, payload.library_folder_id ?? old.library_folder_id ?? null, title,
+          String(payload.description ?? old.description ?? ''), String(payload.resource_type ?? old.resource_type ?? ''),
+          String(payload.original_name ?? old.original_name ?? ''), String(payload.storage_reference ?? old.storage_reference ?? ''),
+          String(payload.public_url ?? old.public_url ?? ''), String(payload.version_label ?? old.version_label ?? ''),
+          payload.status || old.status || 'ACTIVE', payload.visible ?? old.visible ?? true, now, actor || 'ADMIN'],
+      );
+      await insertAuditEvent(client, {
+        action: previous.rowCount ? 'LIBRARY_RESOURCE_UPDATED' : 'LIBRARY_RESOURCE_CREATED',
+        entityType: 'LibraryResource', entityId: resourceId, actor,
+        previousValue: previous.rows[0] || null, newValue: result.rows[0], reason: 'Library resource saved.',
+      });
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (error.code === '23503') throw repositoryError(404, 'LIBRARY_FOLDER_NOT_FOUND', 'Library folder not found.');
+      throw error;
+    } finally { client.release(); }
+  }
+
+  async associateActivityResource(activityId, resourceId, payload = {}, { actor } = {}) {
+    const now = new Date().toISOString();
+    const linkId = `activity_resource_${hash(`${activityId}|${resourceId}`)}`;
+    try {
+      const result = await this.pool.query(
+        `insert into activity_resources (
+          activity_resource_id, activity_id, library_resource_id, position, visible, associated_at, associated_by
+        ) values ($1,$2,$3,$4,$5,$6,$7)
+        on conflict (activity_id, library_resource_id) do update set
+          position=excluded.position, visible=excluded.visible,
+          associated_at=excluded.associated_at, associated_by=excluded.associated_by
+        returning *`,
+        [linkId, activityId, resourceId, Number(payload.position) || 0, payload.visible !== false, now, actor || 'ADMIN'],
+      );
+      return result.rows[0];
+    } catch (error) {
+      if (error.code === '23503') throw repositoryError(404, 'ACTIVITY_OR_RESOURCE_NOT_FOUND', 'Activity or resource not found.');
+      throw error;
+    }
+  }
+
   async ensureDefaultWorkshops(workshops, defaultMaterials, actor) {
     const existing = await this.pool.query('select count(*)::int as count from workshops');
     if (existing.rows[0]?.count > 0) return;

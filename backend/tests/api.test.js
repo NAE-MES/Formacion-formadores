@@ -1608,6 +1608,82 @@ test('rejects associating a submission with another candidates application', asy
   });
 });
 
+test('manages generic activities with independent shared library resources', async (t) => {
+  await withServer(t, async ({ port }) => {
+    const firstActivity = await adminJsonRequest(port, 'POST', '/api/admin/activities', {
+      activity_type: 'WORKSHOP',
+      title: 'Taller territorial de prueba',
+      status: 'SCHEDULED',
+      modality: 'Presencial y virtual',
+      public_visible: true,
+    });
+    const secondActivity = await adminJsonRequest(port, 'POST', '/api/admin/activities', {
+      activity_type: 'COURSE',
+      title: 'Curso de seguimiento',
+      status: 'DRAFT',
+    });
+    assert.equal(firstActivity.statusCode, 201);
+    assert.equal(secondActivity.statusCode, 201);
+
+    const agenda = await adminJsonRequest(
+      port,
+      'PUT',
+      `/api/admin/activities/${firstActivity.body.activity.activity_id}/agenda`,
+      { items: [{ time_range: '09:00 - 10:00', title: 'Apertura' }] },
+    );
+    assert.equal(agenda.statusCode, 200);
+    assert.equal(agenda.body.agenda.length, 1);
+
+    const folder = await adminJsonRequest(port, 'POST', '/api/admin/library/folders', {
+      name: 'Guías de facilitación',
+    });
+    const resource = await adminJsonRequest(port, 'POST', '/api/admin/library/resources', {
+      library_folder_id: folder.body.folder.library_folder_id,
+      title: 'Guía general',
+      resource_type: 'DOCX',
+      original_name: 'guia-general-v1.docx',
+      storage_reference: 'local://library/guia-general-v1.docx',
+      version_label: '1.0',
+    });
+    assert.equal(folder.statusCode, 201);
+    assert.equal(resource.statusCode, 201);
+
+    for (const activity of [firstActivity.body.activity, secondActivity.body.activity]) {
+      const associated = await adminJsonRequest(
+        port,
+        'POST',
+        `/api/admin/activities/${activity.activity_id}/resources`,
+        { library_resource_id: resource.body.resource.library_resource_id },
+      );
+      assert.equal(associated.statusCode, 200);
+    }
+
+    const updated = await adminJsonRequest(
+      port,
+      'PUT',
+      `/api/admin/library/resources/${resource.body.resource.library_resource_id}`,
+      {
+        title: 'Guía general',
+        library_folder_id: folder.body.folder.library_folder_id,
+        resource_type: 'DOCX',
+        original_name: 'guia-general-v2.docx',
+        storage_reference: 'local://library/guia-general-v2.docx',
+        version_label: '2.0',
+      },
+    );
+    assert.equal(updated.statusCode, 200);
+
+    const activities = await adminRequest(port, 'GET', '/api/admin/activities');
+    const library = await adminRequest(port, 'GET', '/api/admin/library');
+    assert.equal(activities.body.activities.length, 2);
+    assert.equal(activities.body.activities[0].resources.length, 1);
+    assert.equal(activities.body.activities[1].resources.length, 1);
+    assert.equal(activities.body.activities[0].resources[0].resource.version_label, '2.0');
+    assert.equal(activities.body.activities[1].resources[0].resource.version_label, '2.0');
+    assert.equal(library.body.resources.length, 1);
+  });
+});
+
 test('rejects unknown offline JSON schema', async (t) => {
   await withServer(t, async ({ port, repository }) => {
     const response = await request(port, 'POST', '/api/submissions/offline-json', {

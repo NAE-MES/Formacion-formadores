@@ -5,6 +5,11 @@ class MemoryRepository {
     this.calls = new Map();
     this.applications = new Map();
     this.applicationSubmissions = new Map();
+    this.activities = new Map();
+    this.activityAgendaItems = new Map();
+    this.libraryFolders = new Map();
+    this.libraryResources = new Map();
+    this.activityResources = new Map();
     this.raws = new Map();
     this.responses = new Map();
     this.documents = new Map();
@@ -198,6 +203,167 @@ class MemoryRepository {
     this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
       previous ? 'APPLICATION_SUBMISSION_REASSOCIATED' : 'APPLICATION_SUBMISSION_ASSOCIATED',
       'ApplicationSubmission', link.application_submission_id, actor, previous, link, note,
+    ));
+    return link;
+  }
+
+  async listActivities() {
+    return Array.from(this.activities.values())
+      .sort((a, b) => String(a.starts_at || '').localeCompare(String(b.starts_at || '')) || a.title.localeCompare(b.title))
+      .map(activity => ({
+        ...activity,
+        agenda: Array.from(this.activityAgendaItems.values())
+          .filter(item => item.activity_id === activity.activity_id)
+          .sort((a, b) => a.position - b.position),
+        resources: Array.from(this.activityResources.values())
+          .filter(item => item.activity_id === activity.activity_id)
+          .map(link => ({ ...link, resource: this.libraryResources.get(link.library_resource_id) || null }))
+          .sort((a, b) => a.position - b.position),
+      }));
+  }
+
+  async saveActivity(payload, { actor } = {}) {
+    const title = String(payload.title || '').trim();
+    if (!title) throw repositoryError(400, 'INVALID_ACTIVITY', 'Activity title is required.');
+    const now = new Date().toISOString();
+    const activityId = payload.activity_id || `activity_${stableHash(`${title}|${now}`)}`;
+    const previous = this.activities.get(activityId) || null;
+    const activity = {
+      activity_id: activityId,
+      activity_type: String(payload.activity_type || previous?.activity_type || 'WORKSHOP'),
+      title,
+      description: String(payload.description ?? previous?.description ?? ''),
+      status: String(payload.status || previous?.status || 'DRAFT'),
+      region: String(payload.region ?? previous?.region ?? ''),
+      venue: String(payload.venue ?? previous?.venue ?? ''),
+      room: String(payload.room ?? previous?.room ?? ''),
+      starts_at: payload.starts_at ?? previous?.starts_at ?? null,
+      ends_at: payload.ends_at ?? previous?.ends_at ?? null,
+      timezone: String(payload.timezone || previous?.timezone || 'America/Havana'),
+      modality: String(payload.modality ?? previous?.modality ?? ''),
+      meeting_url: String(payload.meeting_url ?? previous?.meeting_url ?? ''),
+      public_visible: payload.public_visible ?? previous?.public_visible ?? false,
+      created_at: previous?.created_at || now,
+      created_by: previous?.created_by || actor || 'ADMIN',
+      updated_at: now,
+      updated_by: actor || 'ADMIN',
+    };
+    this.activities.set(activityId, activity);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      previous ? 'ACTIVITY_UPDATED' : 'ACTIVITY_CREATED', 'Activity', activityId, actor, previous, activity, 'Activity saved.',
+    ));
+    return activity;
+  }
+
+  async replaceActivityAgenda(activityId, items, { actor } = {}) {
+    if (!this.activities.has(activityId)) throw repositoryError(404, 'ACTIVITY_NOT_FOUND', 'Activity not found.');
+    const previous = Array.from(this.activityAgendaItems.values()).filter(item => item.activity_id === activityId);
+    for (const item of previous) this.activityAgendaItems.delete(item.activity_agenda_item_id);
+    const now = new Date().toISOString();
+    const saved = (items || []).map((item, index) => ({
+      activity_agenda_item_id: `activity_agenda_${stableHash(`${activityId}|${index + 1}|${item.title}`)}`,
+      activity_id: activityId,
+      position: index + 1,
+      time_range: String(item.time_range || ''),
+      title: String(item.title || '').trim(),
+      description: String(item.description || ''),
+      updated_at: now,
+      updated_by: actor || 'ADMIN',
+    })).filter(item => item.title);
+    for (const item of saved) this.activityAgendaItems.set(item.activity_agenda_item_id, item);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      'ACTIVITY_AGENDA_REPLACED', 'Activity', activityId, actor, previous, saved, 'Activity agenda replaced.',
+    ));
+    return saved;
+  }
+
+  async listLibrary() {
+    return {
+      folders: Array.from(this.libraryFolders.values()).sort((a, b) => a.position - b.position || a.name.localeCompare(b.name)),
+      resources: Array.from(this.libraryResources.values()).sort((a, b) => a.title.localeCompare(b.title)),
+    };
+  }
+
+  async createLibraryFolder(payload, { actor } = {}) {
+    const name = String(payload.name || '').trim();
+    if (!name) throw repositoryError(400, 'INVALID_LIBRARY_FOLDER', 'Folder name is required.');
+    if (payload.parent_folder_id && !this.libraryFolders.has(payload.parent_folder_id)) {
+      throw repositoryError(404, 'PARENT_FOLDER_NOT_FOUND', 'Parent folder not found.');
+    }
+    const duplicate = Array.from(this.libraryFolders.values()).find(item =>
+      (item.parent_folder_id || '') === (payload.parent_folder_id || '') && item.name === name
+    );
+    if (duplicate) throw repositoryError(409, 'LIBRARY_FOLDER_EXISTS', 'Folder already exists.');
+    const now = new Date().toISOString();
+    const folder = {
+      library_folder_id: payload.library_folder_id || `folder_${stableHash(`${payload.parent_folder_id || 'root'}|${name}`)}`,
+      parent_folder_id: payload.parent_folder_id || null,
+      name,
+      description: String(payload.description || ''),
+      position: Number(payload.position) || 0,
+      visible: payload.visible !== false,
+      created_at: now,
+      created_by: actor || 'ADMIN',
+      updated_at: now,
+      updated_by: actor || 'ADMIN',
+    };
+    this.libraryFolders.set(folder.library_folder_id, folder);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      'LIBRARY_FOLDER_CREATED', 'LibraryFolder', folder.library_folder_id, actor, null, folder, 'Library folder created.',
+    ));
+    return folder;
+  }
+
+  async saveLibraryResource(payload, { actor } = {}) {
+    const title = String(payload.title || '').trim();
+    if (!title) throw repositoryError(400, 'INVALID_LIBRARY_RESOURCE', 'Resource title is required.');
+    if (payload.library_folder_id && !this.libraryFolders.has(payload.library_folder_id)) {
+      throw repositoryError(404, 'LIBRARY_FOLDER_NOT_FOUND', 'Library folder not found.');
+    }
+    const now = new Date().toISOString();
+    const resourceId = payload.library_resource_id || `resource_${stableHash(`${title}|${now}`)}`;
+    const previous = this.libraryResources.get(resourceId) || null;
+    const resource = {
+      library_resource_id: resourceId,
+      library_folder_id: payload.library_folder_id ?? previous?.library_folder_id ?? null,
+      title,
+      description: String(payload.description ?? previous?.description ?? ''),
+      resource_type: String(payload.resource_type ?? previous?.resource_type ?? ''),
+      original_name: String(payload.original_name ?? previous?.original_name ?? ''),
+      storage_reference: String(payload.storage_reference ?? previous?.storage_reference ?? ''),
+      public_url: String(payload.public_url ?? previous?.public_url ?? ''),
+      version_label: String(payload.version_label ?? previous?.version_label ?? ''),
+      status: String(payload.status || previous?.status || 'ACTIVE'),
+      visible: payload.visible ?? previous?.visible ?? true,
+      created_at: previous?.created_at || now,
+      created_by: previous?.created_by || actor || 'ADMIN',
+      updated_at: now,
+      updated_by: actor || 'ADMIN',
+    };
+    this.libraryResources.set(resourceId, resource);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      previous ? 'LIBRARY_RESOURCE_UPDATED' : 'LIBRARY_RESOURCE_CREATED',
+      'LibraryResource', resourceId, actor, previous, resource, 'Library resource saved.',
+    ));
+    return resource;
+  }
+
+  async associateActivityResource(activityId, resourceId, payload = {}, { actor } = {}) {
+    if (!this.activities.has(activityId)) throw repositoryError(404, 'ACTIVITY_NOT_FOUND', 'Activity not found.');
+    if (!this.libraryResources.has(resourceId)) throw repositoryError(404, 'LIBRARY_RESOURCE_NOT_FOUND', 'Library resource not found.');
+    const linkId = `activity_resource_${stableHash(`${activityId}|${resourceId}`)}`;
+    const link = {
+      activity_resource_id: linkId,
+      activity_id: activityId,
+      library_resource_id: resourceId,
+      position: Number(payload.position) || 0,
+      visible: payload.visible !== false,
+      associated_at: new Date().toISOString(),
+      associated_by: actor || 'ADMIN',
+    };
+    this.activityResources.set(linkId, link);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      'ACTIVITY_RESOURCE_ASSOCIATED', 'ActivityResource', linkId, actor, null, link, 'Library resource associated with activity.',
     ));
     return link;
   }

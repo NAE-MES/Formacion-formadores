@@ -301,6 +301,76 @@ function createApp({ config, repository }) {
         return sendJson(res, 200, { association });
       }
 
+      if (req.method === 'GET' && req.url === '/api/admin/activities') {
+        await authorizeAdmin(req, config, repository);
+        return sendJson(res, 200, { activities: await repository.listActivities() });
+      }
+
+      if (req.method === 'POST' && req.url === '/api/admin/activities') {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN']);
+        const activity = await repository.saveActivity(await readJson(req), { actor: admin.username || 'ADMIN_UI' });
+        return sendJson(res, 201, { activity });
+      }
+
+      if (req.method === 'PUT' && /^\/api\/admin\/activities\/[^/]+\/agenda$/.test(req.url)) {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN']);
+        const activityId = decodeURIComponent(req.url.split('/')[4]);
+        const payload = await readJson(req);
+        const agenda = await repository.replaceActivityAgenda(activityId, payload.items || [], {
+          actor: admin.username || 'ADMIN_UI',
+        });
+        return sendJson(res, 200, { agenda });
+      }
+
+      if (req.method === 'POST' && /^\/api\/admin\/activities\/[^/]+\/resources$/.test(req.url)) {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN']);
+        const activityId = decodeURIComponent(req.url.split('/')[4]);
+        const payload = await readJson(req);
+        const association = await repository.associateActivityResource(
+          activityId,
+          payload.library_resource_id,
+          payload,
+          { actor: admin.username || 'ADMIN_UI' },
+        );
+        return sendJson(res, 200, { association });
+      }
+
+      if (req.method === 'PUT' && /^\/api\/admin\/activities\/[^/]+$/.test(req.url)) {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN']);
+        const activityId = decodeURIComponent(req.url.split('/')[4]);
+        const activity = await repository.saveActivity({ ...(await readJson(req)), activity_id: activityId }, {
+          actor: admin.username || 'ADMIN_UI',
+        });
+        return sendJson(res, 200, { activity });
+      }
+
+      if (req.method === 'GET' && req.url === '/api/admin/library') {
+        await authorizeAdmin(req, config, repository);
+        return sendJson(res, 200, await repository.listLibrary());
+      }
+
+      if (req.method === 'POST' && req.url === '/api/admin/library/folders') {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN']);
+        const folder = await repository.createLibraryFolder(await readJson(req), { actor: admin.username || 'ADMIN_UI' });
+        return sendJson(res, 201, { folder });
+      }
+
+      if (req.method === 'POST' && req.url === '/api/admin/library/resources') {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN']);
+        const resource = await repository.saveLibraryResource(await readJson(req), { actor: admin.username || 'ADMIN_UI' });
+        return sendJson(res, 201, { resource });
+      }
+
+      if (req.method === 'PUT' && /^\/api\/admin\/library\/resources\/[^/]+$/.test(req.url)) {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN']);
+        const resourceId = decodeURIComponent(req.url.split('/')[5]);
+        const resource = await repository.saveLibraryResource({
+          ...(await readJson(req)),
+          library_resource_id: resourceId,
+        }, { actor: admin.username || 'ADMIN_UI' });
+        return sendJson(res, 200, { resource });
+      }
+
       if (req.method === 'GET' && req.url === '/api/admin/users') {
         await authorizeAdmin(req, config, repository, ['ADMIN']);
         return sendJson(res, 200, { users: await repository.listAdminUsers() });

@@ -270,6 +270,82 @@ create table if not exists workshop_registration_participations (
   unique (registration_id, workshop_id)
 );
 
+create table if not exists activities (
+  activity_id text primary key,
+  activity_type text not null default 'WORKSHOP',
+  title text not null,
+  description text not null default '',
+  status text not null default 'DRAFT',
+  region text not null default '',
+  venue text not null default '',
+  room text not null default '',
+  starts_at timestamptz,
+  ends_at timestamptz,
+  timezone text not null default 'America/Havana',
+  modality text not null default '',
+  meeting_url text not null default '',
+  public_visible boolean not null default false,
+  created_at timestamptz not null,
+  created_by text not null,
+  updated_at timestamptz not null,
+  updated_by text not null
+);
+
+create table if not exists activity_agenda_items (
+  activity_agenda_item_id text primary key,
+  activity_id text not null references activities(activity_id) on delete cascade,
+  position integer not null,
+  time_range text not null default '',
+  title text not null,
+  description text not null default '',
+  updated_at timestamptz not null,
+  updated_by text not null,
+  unique (activity_id, position)
+);
+
+create table if not exists library_folders (
+  library_folder_id text primary key,
+  parent_folder_id text references library_folders(library_folder_id) on delete restrict,
+  name text not null,
+  description text not null default '',
+  position integer not null default 0,
+  visible boolean not null default true,
+  created_at timestamptz not null,
+  created_by text not null,
+  updated_at timestamptz not null,
+  updated_by text not null,
+  unique (parent_folder_id, name)
+);
+
+create table if not exists library_resources (
+  library_resource_id text primary key,
+  library_folder_id text references library_folders(library_folder_id) on delete restrict,
+  title text not null,
+  description text not null default '',
+  resource_type text not null default '',
+  original_name text not null default '',
+  storage_reference text not null default '',
+  public_url text not null default '',
+  version_label text not null default '',
+  status text not null default 'ACTIVE',
+  visible boolean not null default true,
+  created_at timestamptz not null,
+  created_by text not null,
+  updated_at timestamptz not null,
+  updated_by text not null
+);
+
+create table if not exists activity_resources (
+  activity_resource_id text primary key,
+  activity_id text not null references activities(activity_id) on delete cascade,
+  library_resource_id text not null references library_resources(library_resource_id) on delete cascade,
+  position integer not null default 0,
+  visible boolean not null default true,
+  associated_at timestamptz not null,
+  associated_by text not null,
+  unique (activity_id, library_resource_id)
+);
+
 create index if not exists idx_submissions_candidate_id on submissions(candidate_id);
 create index if not exists idx_applications_call_id on applications(call_id);
 create index if not exists idx_applications_candidate_id on applications(candidate_id);
@@ -293,6 +369,14 @@ create index if not exists idx_workshop_materials_workshop_id on workshop_materi
 create index if not exists idx_workshop_registrations_email on workshop_registrations(email);
 create index if not exists idx_workshop_registrations_registered_at on workshop_registrations(registered_at);
 create index if not exists idx_workshop_registration_participations_workshop_id on workshop_registration_participations(workshop_id);
+create index if not exists idx_activities_starts_at on activities(starts_at);
+create index if not exists idx_activity_agenda_items_activity_id on activity_agenda_items(activity_id);
+create index if not exists idx_library_folders_parent_id on library_folders(parent_folder_id);
+create unique index if not exists uq_library_folders_parent_name
+  on library_folders (coalesce(parent_folder_id, ''), lower(name));
+create index if not exists idx_library_resources_folder_id on library_resources(library_folder_id);
+create index if not exists idx_activity_resources_activity_id on activity_resources(activity_id);
+create index if not exists idx_activity_resources_resource_id on activity_resources(library_resource_id);
 
 alter table documents add column if not exists reviewed_at timestamptz;
 alter table documents add column if not exists reviewed_by text not null default '';

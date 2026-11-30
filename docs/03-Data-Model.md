@@ -20,6 +20,21 @@ Esta capa no modifica todavia la evaluacion de seleccion existente. Las proximas
 capas previstas son actividades genericas, biblioteca documental independiente e
 inscripcion/evaluacion academica.
 
+## Actividades y biblioteca
+
+La segunda capa general incorpora:
+
+- `Activity`: actividad configurable con tipo, estado, fechas, modalidad y visibilidad.
+- `ActivityAgendaItem`: agenda ordenada de una actividad.
+- `LibraryFolder`: jerarquia independiente de carpetas.
+- `LibraryResource`: referencia unica a un documento o recurso, con version y estado.
+- `ActivityResource`: asociacion muchos a muchos entre actividades y recursos.
+
+La biblioteca no depende del ciclo de vida de una actividad. El recurso se
+actualiza una sola vez y todas las actividades asociadas reciben la nueva version.
+Los `Workshop` actuales se conservan durante la migracion para no interrumpir la
+web publica ni los registros existentes.
+
 ## Modelo implementado en Sprint 1
 
 El modelo converge tres canales de entrada hacia un postulante unico:

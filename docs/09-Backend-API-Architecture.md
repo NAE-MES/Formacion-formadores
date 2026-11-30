@@ -14,6 +14,22 @@ La ultima operacion es explicita, comprueba la identidad normalizada y registra
 la asociacion o reasociacion en auditoria. No realiza fusiones por coincidencias
 debiles de nombre, correo o institucion.
 
+## Actividades genericas y biblioteca
+
+Rutas administrativas de la segunda etapa:
+
+- `GET|POST /api/admin/activities`
+- `PUT /api/admin/activities/:activity_id`
+- `PUT /api/admin/activities/:activity_id/agenda`
+- `POST /api/admin/activities/:activity_id/resources`
+- `GET /api/admin/library`
+- `POST /api/admin/library/folders`
+- `POST /api/admin/library/resources`
+- `PUT /api/admin/library/resources/:library_resource_id`
+
+Estas rutas no sustituyen aun las rutas `/api/admin/workshops`. Ambas capas
+coexisten hasta migrar datos y adaptar la interfaz publica con pruebas de regresion.
+
 ## Decision
 
 El Google Form existente queda congelado. No se modifican preguntas,
