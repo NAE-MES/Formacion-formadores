@@ -10,6 +10,12 @@ class MemoryRepository {
     this.libraryFolders = new Map();
     this.libraryResources = new Map();
     this.activityResources = new Map();
+    this.people = new Map();
+    this.personSourceLinks = new Map();
+    this.activityEnrollments = new Map();
+    this.academicAssessments = new Map();
+    this.academicGrades = new Map();
+    this.academicCompletionResults = new Map();
     this.raws = new Map();
     this.responses = new Map();
     this.documents = new Map();
@@ -366,6 +372,214 @@ class MemoryRepository {
       'ACTIVITY_RESOURCE_ASSOCIATED', 'ActivityResource', linkId, actor, null, link, 'Library resource associated with activity.',
     ));
     return link;
+  }
+
+  async savePerson(payload, { actor } = {}) {
+    const firstName = String(payload.first_name || '').trim();
+    const lastNames = String(payload.last_names || '').trim();
+    if (!firstName || !lastNames) throw repositoryError(400, 'INVALID_PERSON', 'First name and last names are required.');
+    const now = new Date().toISOString();
+    const personId = payload.person_id || `person_${stableHash(`${payload.identification_number || ''}|${payload.email || ''}|${firstName}|${lastNames}|${now}`)}`;
+    const previous = this.people.get(personId) || null;
+    const person = {
+      person_id: personId,
+      first_name: firstName,
+      last_names: lastNames,
+      identification_number: String(payload.identification_number ?? previous?.identification_number ?? ''),
+      email: String(payload.email ?? previous?.email ?? '').trim().toLowerCase(),
+      phone: String(payload.phone ?? previous?.phone ?? ''),
+      province: String(payload.province ?? previous?.province ?? ''),
+      municipality: String(payload.municipality ?? previous?.municipality ?? ''),
+      institution: String(payload.institution ?? previous?.institution ?? ''),
+      active: payload.active ?? previous?.active ?? true,
+      created_at: previous?.created_at || now,
+      created_by: previous?.created_by || actor || 'ADMIN',
+      updated_at: now,
+      updated_by: actor || 'ADMIN',
+    };
+    this.people.set(personId, person);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      previous ? 'PERSON_UPDATED' : 'PERSON_CREATED', 'Person', personId, actor, previous, person, 'Person saved.',
+    ));
+    return person;
+  }
+
+  async listPeople() {
+    return Array.from(this.people.values()).sort((a, b) =>
+      a.last_names.localeCompare(b.last_names) || a.first_name.localeCompare(b.first_name)
+    );
+  }
+
+  async linkPersonSource(personId, payload, { actor } = {}) {
+    if (!this.people.has(personId)) throw repositoryError(404, 'PERSON_NOT_FOUND', 'Person not found.');
+    const sourceType = String(payload.source_type || '').trim().toUpperCase();
+    const sourceId = String(payload.source_id || '').trim();
+    if (!sourceType || !sourceId) throw repositoryError(400, 'INVALID_PERSON_SOURCE', 'Source type and source id are required.');
+    const existing = Array.from(this.personSourceLinks.values()).find(item =>
+      item.source_type === sourceType && item.source_id === sourceId
+    );
+    if (existing && existing.person_id !== personId) {
+      throw repositoryError(409, 'PERSON_SOURCE_ALREADY_LINKED', 'Source is linked to another person.');
+    }
+    if (existing) return existing;
+    const link = {
+      person_source_link_id: `person_source_${stableHash(`${sourceType}|${sourceId}`)}`,
+      person_id: personId,
+      source_type: sourceType,
+      source_id: sourceId,
+      linked_at: new Date().toISOString(),
+      linked_by: actor || 'ADMIN',
+    };
+    this.personSourceLinks.set(link.person_source_link_id, link);
+    return link;
+  }
+
+  async saveActivityEnrollment(payload, { actor } = {}) {
+    if (!this.activities.has(payload.activity_id)) throw repositoryError(404, 'ACTIVITY_NOT_FOUND', 'Activity not found.');
+    if (!this.people.has(payload.person_id)) throw repositoryError(404, 'PERSON_NOT_FOUND', 'Person not found.');
+    const existing = Array.from(this.activityEnrollments.values()).find(item =>
+      item.activity_id === payload.activity_id && item.person_id === payload.person_id
+    );
+    const now = new Date().toISOString();
+    const enrollmentId = existing?.activity_enrollment_id || payload.activity_enrollment_id ||
+      `enrollment_${stableHash(`${payload.activity_id}|${payload.person_id}`)}`;
+    const enrollment = {
+      activity_enrollment_id: enrollmentId,
+      activity_id: payload.activity_id,
+      person_id: payload.person_id,
+      participant_type: String(payload.participant_type || existing?.participant_type || 'STUDENT'),
+      modality: String(payload.modality ?? existing?.modality ?? ''),
+      status: String(payload.status || existing?.status || 'ENROLLED'),
+      note: String(payload.note ?? existing?.note ?? ''),
+      enrolled_at: existing?.enrolled_at || now,
+      enrolled_by: existing?.enrolled_by || actor || 'ADMIN',
+      updated_at: now,
+      updated_by: actor || 'ADMIN',
+    };
+    this.activityEnrollments.set(enrollmentId, enrollment);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      existing ? 'ACTIVITY_ENROLLMENT_UPDATED' : 'ACTIVITY_ENROLLMENT_CREATED',
+      'ActivityEnrollment', enrollmentId, actor, existing, enrollment, 'Activity enrollment saved.',
+    ));
+    return enrollment;
+  }
+
+  async listActivityEnrollments(activityId = '') {
+    return Array.from(this.activityEnrollments.values())
+      .filter(item => !activityId || item.activity_id === activityId)
+      .map(enrollment => ({
+        ...enrollment,
+        person: this.people.get(enrollment.person_id) || null,
+        grades: Array.from(this.academicGrades.values()).filter(item => item.activity_enrollment_id === enrollment.activity_enrollment_id),
+        completion_result: Array.from(this.academicCompletionResults.values())
+          .find(item => item.activity_enrollment_id === enrollment.activity_enrollment_id) || null,
+      }));
+  }
+
+  async saveAcademicAssessment(payload, { actor } = {}) {
+    if (!this.activities.has(payload.activity_id)) throw repositoryError(404, 'ACTIVITY_NOT_FOUND', 'Activity not found.');
+    const title = String(payload.title || '').trim();
+    if (!title) throw repositoryError(400, 'INVALID_ASSESSMENT', 'Assessment title is required.');
+    const maximumScore = payload.maximum_score === null || payload.maximum_score === undefined ? null : Number(payload.maximum_score);
+    const weightPercent = payload.weight_percent === null || payload.weight_percent === undefined ? null : Number(payload.weight_percent);
+    if (maximumScore !== null && (!Number.isFinite(maximumScore) || maximumScore <= 0)) {
+      throw repositoryError(400, 'INVALID_MAXIMUM_SCORE', 'Maximum score must be greater than zero.');
+    }
+    if (weightPercent !== null && (!Number.isFinite(weightPercent) || weightPercent < 0 || weightPercent > 100)) {
+      throw repositoryError(400, 'INVALID_WEIGHT', 'Weight must be between zero and 100.');
+    }
+    const now = new Date().toISOString();
+    const assessmentId = payload.academic_assessment_id || `assessment_${stableHash(`${payload.activity_id}|${title}|${now}`)}`;
+    const previous = this.academicAssessments.get(assessmentId) || null;
+    const assessment = {
+      academic_assessment_id: assessmentId,
+      activity_id: payload.activity_id,
+      title,
+      description: String(payload.description ?? previous?.description ?? ''),
+      maximum_score: maximumScore,
+      weight_percent: weightPercent,
+      required: payload.required ?? previous?.required ?? true,
+      position: Number(payload.position) || previous?.position || 0,
+      status: String(payload.status || previous?.status || 'ACTIVE'),
+      created_at: previous?.created_at || now,
+      created_by: previous?.created_by || actor || 'ADMIN',
+      updated_at: now,
+      updated_by: actor || 'ADMIN',
+    };
+    this.academicAssessments.set(assessmentId, assessment);
+    return assessment;
+  }
+
+  async listAcademicAssessments(activityId) {
+    return Array.from(this.academicAssessments.values())
+      .filter(item => !activityId || item.activity_id === activityId)
+      .sort((a, b) => a.position - b.position || a.title.localeCompare(b.title));
+  }
+
+  async saveAcademicGrade(enrollmentId, assessmentId, payload, { actor } = {}) {
+    const enrollment = this.activityEnrollments.get(enrollmentId);
+    const assessment = this.academicAssessments.get(assessmentId);
+    if (!enrollment) throw repositoryError(404, 'ENROLLMENT_NOT_FOUND', 'Enrollment not found.');
+    if (!assessment) throw repositoryError(404, 'ASSESSMENT_NOT_FOUND', 'Assessment not found.');
+    if (enrollment.activity_id !== assessment.activity_id) {
+      throw repositoryError(409, 'ASSESSMENT_ACTIVITY_MISMATCH', 'Assessment does not belong to the enrollment activity.');
+    }
+    const score = payload.score === null || payload.score === undefined ? null : Number(payload.score);
+    if (score !== null && (!Number.isFinite(score) || score < 0 || (assessment.maximum_score !== null && score > assessment.maximum_score))) {
+      throw repositoryError(400, 'INVALID_GRADE_SCORE', 'Score is outside the assessment range.');
+    }
+    const previous = Array.from(this.academicGrades.values()).find(item =>
+      item.activity_enrollment_id === enrollmentId && item.academic_assessment_id === assessmentId
+    ) || null;
+    const now = new Date().toISOString();
+    const grade = {
+      academic_grade_id: previous?.academic_grade_id || `grade_${stableHash(`${enrollmentId}|${assessmentId}`)}`,
+      activity_enrollment_id: enrollmentId,
+      academic_assessment_id: assessmentId,
+      score,
+      status: String(payload.status || (score === null ? 'PENDING' : 'GRADED')),
+      feedback: String(payload.feedback || ''),
+      graded_at: score === null ? null : now,
+      graded_by: score === null ? '' : actor || 'ADMIN',
+      updated_at: now,
+      updated_by: actor || 'ADMIN',
+    };
+    this.academicGrades.set(grade.academic_grade_id, grade);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      previous ? 'ACADEMIC_GRADE_UPDATED' : 'ACADEMIC_GRADE_CREATED',
+      'AcademicGrade', grade.academic_grade_id, actor, previous, grade, 'Academic grade saved.',
+    ));
+    return grade;
+  }
+
+  async saveAcademicCompletionResult(enrollmentId, payload, { actor } = {}) {
+    if (!this.activityEnrollments.has(enrollmentId)) throw repositoryError(404, 'ENROLLMENT_NOT_FOUND', 'Enrollment not found.');
+    const allowed = new Set(['PENDING', 'APPROVED', 'NOT_APPROVED']);
+    if (!allowed.has(payload.result_status)) throw repositoryError(400, 'INVALID_ACADEMIC_RESULT', 'Invalid academic result.');
+    const finalScore = payload.final_score === null || payload.final_score === undefined ? null : Number(payload.final_score);
+    if (finalScore !== null && (!Number.isFinite(finalScore) || finalScore < 0)) {
+      throw repositoryError(400, 'INVALID_FINAL_SCORE', 'Final score must be a non-negative number.');
+    }
+    const previous = Array.from(this.academicCompletionResults.values())
+      .find(item => item.activity_enrollment_id === enrollmentId) || null;
+    const now = new Date().toISOString();
+    const result = {
+      academic_completion_result_id: previous?.academic_completion_result_id || `completion_${stableHash(enrollmentId)}`,
+      activity_enrollment_id: enrollmentId,
+      final_score: finalScore,
+      result_status: payload.result_status,
+      decision_note: String(payload.decision_note || ''),
+      decided_at: payload.result_status === 'PENDING' ? null : now,
+      decided_by: payload.result_status === 'PENDING' ? '' : actor || 'ADMIN',
+      updated_at: now,
+      updated_by: actor || 'ADMIN',
+    };
+    this.academicCompletionResults.set(result.academic_completion_result_id, result);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      'ACADEMIC_COMPLETION_DECIDED', 'AcademicCompletionResult', result.academic_completion_result_id,
+      actor, previous, result, result.decision_note,
+    ));
+    return result;
   }
 
   async ensureBootstrapAdminUser({ username, password, role }) {

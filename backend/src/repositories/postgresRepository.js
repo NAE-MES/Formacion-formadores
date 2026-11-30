@@ -739,6 +739,241 @@ class PostgresRepository {
     }
   }
 
+  async savePerson(payload, { actor } = {}) {
+    const firstName = String(payload.first_name || '').trim();
+    const lastNames = String(payload.last_names || '').trim();
+    if (!firstName || !lastNames) throw repositoryError(400, 'INVALID_PERSON', 'First name and last names are required.');
+    const now = new Date().toISOString();
+    const personId = payload.person_id || `person_${hash(`${payload.identification_number || ''}|${payload.email || ''}|${firstName}|${lastNames}|${now}`)}`;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const previous = await client.query('select * from people where person_id = $1 for update', [personId]);
+      const old = previous.rows[0] || {};
+      const result = await client.query(
+        `insert into people (
+          person_id, first_name, last_names, identification_number, email, phone,
+          province, municipality, institution, active, created_at, created_by, updated_at, updated_by
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$11,$12)
+        on conflict (person_id) do update set
+          first_name=excluded.first_name, last_names=excluded.last_names,
+          identification_number=excluded.identification_number, email=excluded.email,
+          phone=excluded.phone, province=excluded.province, municipality=excluded.municipality,
+          institution=excluded.institution, active=excluded.active,
+          updated_at=excluded.updated_at, updated_by=excluded.updated_by
+        returning *`,
+        [personId, firstName, lastNames, String(payload.identification_number ?? old.identification_number ?? ''),
+          String(payload.email ?? old.email ?? '').trim().toLowerCase(), String(payload.phone ?? old.phone ?? ''),
+          String(payload.province ?? old.province ?? ''), String(payload.municipality ?? old.municipality ?? ''),
+          String(payload.institution ?? old.institution ?? ''), payload.active ?? old.active ?? true,
+          now, actor || 'ADMIN'],
+      );
+      await insertAuditEvent(client, {
+        action: previous.rowCount ? 'PERSON_UPDATED' : 'PERSON_CREATED', entityType: 'Person',
+        entityId: personId, actor, previousValue: previous.rows[0] || null,
+        newValue: result.rows[0], reason: 'Person saved.',
+      });
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (error) {
+      await client.query('ROLLBACK'); throw error;
+    } finally { client.release(); }
+  }
+
+  async listPeople() {
+    const result = await this.pool.query('select * from people order by last_names, first_name');
+    return result.rows;
+  }
+
+  async linkPersonSource(personId, payload, { actor } = {}) {
+    const sourceType = String(payload.source_type || '').trim().toUpperCase();
+    const sourceId = String(payload.source_id || '').trim();
+    if (!sourceType || !sourceId) throw repositoryError(400, 'INVALID_PERSON_SOURCE', 'Source type and source id are required.');
+    const linkId = `person_source_${hash(`${sourceType}|${sourceId}`)}`;
+    try {
+      const result = await this.pool.query(
+        `insert into person_source_links (
+          person_source_link_id, person_id, source_type, source_id, linked_at, linked_by
+        ) values ($1,$2,$3,$4,$5,$6)
+        on conflict (source_type, source_id) do update set source_id=excluded.source_id
+        returning *`,
+        [linkId, personId, sourceType, sourceId, new Date().toISOString(), actor || 'ADMIN'],
+      );
+      if (result.rows[0].person_id !== personId) {
+        throw repositoryError(409, 'PERSON_SOURCE_ALREADY_LINKED', 'Source is linked to another person.');
+      }
+      return result.rows[0];
+    } catch (error) {
+      if (error.code === '23503') throw repositoryError(404, 'PERSON_NOT_FOUND', 'Person not found.');
+      throw error;
+    }
+  }
+
+  async saveActivityEnrollment(payload, { actor } = {}) {
+    const now = new Date().toISOString();
+    const enrollmentId = payload.activity_enrollment_id || `enrollment_${hash(`${payload.activity_id}|${payload.person_id}`)}`;
+    try {
+      const result = await this.pool.query(
+        `insert into activity_enrollments (
+          activity_enrollment_id, activity_id, person_id, participant_type, modality,
+          status, note, enrolled_at, enrolled_by, updated_at, updated_by
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$8,$9)
+        on conflict (activity_id, person_id) do update set
+          participant_type=excluded.participant_type, modality=excluded.modality,
+          status=excluded.status, note=excluded.note,
+          updated_at=excluded.updated_at, updated_by=excluded.updated_by
+        returning *`,
+        [enrollmentId, payload.activity_id, payload.person_id, payload.participant_type || 'STUDENT',
+          String(payload.modality || ''), payload.status || 'ENROLLED', String(payload.note || ''),
+          now, actor || 'ADMIN'],
+      );
+      return result.rows[0];
+    } catch (error) {
+      if (error.code === '23503') throw repositoryError(404, 'ACTIVITY_OR_PERSON_NOT_FOUND', 'Activity or person not found.');
+      throw error;
+    }
+  }
+
+  async listActivityEnrollments(activityId = '') {
+    const params = activityId ? [activityId] : [];
+    const where = activityId ? 'where ae.activity_id = $1' : '';
+    const [enrollments, grades, results] = await Promise.all([
+      this.pool.query(`select ae.*, row_to_json(p) as person from activity_enrollments ae
+        join people p on p.person_id = ae.person_id ${where} order by p.last_names, p.first_name`, params),
+      this.pool.query('select * from academic_grades order by updated_at'),
+      this.pool.query('select * from academic_completion_results'),
+    ]);
+    return enrollments.rows.map(enrollment => ({
+      ...enrollment,
+      grades: grades.rows.filter(item => item.activity_enrollment_id === enrollment.activity_enrollment_id),
+      completion_result: results.rows.find(item => item.activity_enrollment_id === enrollment.activity_enrollment_id) || null,
+    }));
+  }
+
+  async saveAcademicAssessment(payload, { actor } = {}) {
+    const title = String(payload.title || '').trim();
+    if (!title) throw repositoryError(400, 'INVALID_ASSESSMENT', 'Assessment title is required.');
+    const maximumScore = payload.maximum_score === null || payload.maximum_score === undefined ? null : Number(payload.maximum_score);
+    const weightPercent = payload.weight_percent === null || payload.weight_percent === undefined ? null : Number(payload.weight_percent);
+    if (maximumScore !== null && (!Number.isFinite(maximumScore) || maximumScore <= 0)) throw repositoryError(400, 'INVALID_MAXIMUM_SCORE', 'Maximum score must be greater than zero.');
+    if (weightPercent !== null && (!Number.isFinite(weightPercent) || weightPercent < 0 || weightPercent > 100)) throw repositoryError(400, 'INVALID_WEIGHT', 'Weight must be between zero and 100.');
+    const now = new Date().toISOString();
+    const assessmentId = payload.academic_assessment_id || `assessment_${hash(`${payload.activity_id}|${title}|${now}`)}`;
+    try {
+      const result = await this.pool.query(
+        `insert into academic_assessments (
+          academic_assessment_id, activity_id, title, description, maximum_score,
+          weight_percent, required, position, status, created_at, created_by, updated_at, updated_by
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$10,$11)
+        on conflict (academic_assessment_id) do update set
+          title=excluded.title, description=excluded.description, maximum_score=excluded.maximum_score,
+          weight_percent=excluded.weight_percent, required=excluded.required, position=excluded.position,
+          status=excluded.status, updated_at=excluded.updated_at, updated_by=excluded.updated_by
+        returning *`,
+        [assessmentId, payload.activity_id, title, String(payload.description || ''), maximumScore,
+          weightPercent, payload.required !== false, Number(payload.position) || 0, payload.status || 'ACTIVE',
+          now, actor || 'ADMIN'],
+      );
+      return result.rows[0];
+    } catch (error) {
+      if (error.code === '23503') throw repositoryError(404, 'ACTIVITY_NOT_FOUND', 'Activity not found.');
+      throw error;
+    }
+  }
+
+  async listAcademicAssessments(activityId) {
+    const result = await this.pool.query(
+      `select * from academic_assessments where ($1 = '' or activity_id = $1) order by position, title`,
+      [activityId || ''],
+    );
+    return result.rows;
+  }
+
+  async saveAcademicGrade(enrollmentId, assessmentId, payload, { actor } = {}) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const enrollment = await client.query('select * from activity_enrollments where activity_enrollment_id = $1', [enrollmentId]);
+      const assessment = await client.query('select * from academic_assessments where academic_assessment_id = $1', [assessmentId]);
+      if (!enrollment.rowCount) throw repositoryError(404, 'ENROLLMENT_NOT_FOUND', 'Enrollment not found.');
+      if (!assessment.rowCount) throw repositoryError(404, 'ASSESSMENT_NOT_FOUND', 'Assessment not found.');
+      if (enrollment.rows[0].activity_id !== assessment.rows[0].activity_id) throw repositoryError(409, 'ASSESSMENT_ACTIVITY_MISMATCH', 'Assessment does not belong to the enrollment activity.');
+      const score = payload.score === null || payload.score === undefined ? null : Number(payload.score);
+      if (score !== null && (!Number.isFinite(score) || score < 0 || (assessment.rows[0].maximum_score !== null && score > Number(assessment.rows[0].maximum_score)))) {
+        throw repositoryError(400, 'INVALID_GRADE_SCORE', 'Score is outside the assessment range.');
+      }
+      const previous = await client.query(
+        'select * from academic_grades where activity_enrollment_id = $1 and academic_assessment_id = $2',
+        [enrollmentId, assessmentId],
+      );
+      const now = new Date().toISOString();
+      const gradeId = previous.rows[0]?.academic_grade_id || `grade_${hash(`${enrollmentId}|${assessmentId}`)}`;
+      const result = await client.query(
+        `insert into academic_grades (
+          academic_grade_id, activity_enrollment_id, academic_assessment_id, score, status,
+          feedback, graded_at, graded_by, updated_at, updated_by
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$8)
+        on conflict (activity_enrollment_id, academic_assessment_id) do update set
+          score=excluded.score, status=excluded.status, feedback=excluded.feedback,
+          graded_at=excluded.graded_at, graded_by=excluded.graded_by,
+          updated_at=excluded.updated_at, updated_by=excluded.updated_by
+        returning *`,
+        [gradeId, enrollmentId, assessmentId, score, payload.status || (score === null ? 'PENDING' : 'GRADED'),
+          String(payload.feedback || ''), score === null ? null : now, score === null ? '' : actor || 'ADMIN', now],
+      );
+      await insertAuditEvent(client, {
+        action: previous.rowCount ? 'ACADEMIC_GRADE_UPDATED' : 'ACADEMIC_GRADE_CREATED',
+        entityType: 'AcademicGrade', entityId: result.rows[0].academic_grade_id, actor,
+        previousValue: previous.rows[0] || null, newValue: result.rows[0], reason: 'Academic grade saved.',
+      });
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (error) {
+      await client.query('ROLLBACK'); throw error;
+    } finally { client.release(); }
+  }
+
+  async saveAcademicCompletionResult(enrollmentId, payload, { actor } = {}) {
+    const allowed = new Set(['PENDING', 'APPROVED', 'NOT_APPROVED']);
+    if (!allowed.has(payload.result_status)) throw repositoryError(400, 'INVALID_ACADEMIC_RESULT', 'Invalid academic result.');
+    const finalScore = payload.final_score === null || payload.final_score === undefined ? null : Number(payload.final_score);
+    if (finalScore !== null && (!Number.isFinite(finalScore) || finalScore < 0)) {
+      throw repositoryError(400, 'INVALID_FINAL_SCORE', 'Final score must be a non-negative number.');
+    }
+    const now = new Date().toISOString();
+    const resultId = `completion_${hash(enrollmentId)}`;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const previous = await client.query('select * from academic_completion_results where activity_enrollment_id = $1', [enrollmentId]);
+      const result = await client.query(
+        `insert into academic_completion_results (
+          academic_completion_result_id, activity_enrollment_id, final_score, result_status,
+          decision_note, decided_at, decided_by, updated_at, updated_by
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$7)
+        on conflict (activity_enrollment_id) do update set
+          final_score=excluded.final_score, result_status=excluded.result_status,
+          decision_note=excluded.decision_note, decided_at=excluded.decided_at,
+          decided_by=excluded.decided_by, updated_at=excluded.updated_at, updated_by=excluded.updated_by
+        returning *`,
+        [resultId, enrollmentId, finalScore, payload.result_status,
+          String(payload.decision_note || ''), payload.result_status === 'PENDING' ? null : now,
+          payload.result_status === 'PENDING' ? '' : actor || 'ADMIN', now],
+      );
+      await insertAuditEvent(client, {
+        action: 'ACADEMIC_COMPLETION_DECIDED', entityType: 'AcademicCompletionResult',
+        entityId: result.rows[0].academic_completion_result_id, actor,
+        previousValue: previous.rows[0] || null, newValue: result.rows[0], reason: payload.decision_note,
+      });
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (error.code === '23503') throw repositoryError(404, 'ENROLLMENT_NOT_FOUND', 'Enrollment not found.');
+      throw error;
+    } finally { client.release(); }
+  }
+
   async ensureDefaultWorkshops(workshops, defaultMaterials, actor) {
     const existing = await this.pool.query('select count(*)::int as count from workshops');
     if (existing.rows[0]?.count > 0) return;

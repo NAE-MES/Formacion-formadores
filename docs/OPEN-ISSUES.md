@@ -71,3 +71,16 @@ la ingesta backend ni la via offline cuando el payload llega sin carta.
 
 Estado: pendiente de ajuste operativo del Google Form por el responsable del
 instrumento, si se autoriza modificar esa configuracion visible.
+
+## OI-007 - Politica de evaluacion academica
+
+Fuentes: solicitud de generalizacion del sistema del 29/11/2026.
+
+Observacion: se requiere registrar notas y clasificar participantes como aprobados
+o no aprobados, pero no se ha definido una escala comun, nota minima, instrumentos
+obligatorios, ponderaciones ni reglas para ausencias o evaluaciones pendientes.
+
+Impacto: el sistema conserva notas y permite una decision final manual auditada.
+No calcula automaticamente la nota final ni asigna la categoria de aprobacion.
+
+Estado: pendiente de decision funcional para cada programa o actividad.

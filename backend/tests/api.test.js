@@ -1684,6 +1684,116 @@ test('manages generic activities with independent shared library resources', asy
   });
 });
 
+test('records academic grades and keeps completion decision explicit', async (t) => {
+  await withServer(t, async ({ port, repository }) => {
+    const activity = await adminJsonRequest(port, 'POST', '/api/admin/activities', {
+      activity_type: 'COURSE',
+      title: 'Curso académico de prueba',
+      status: 'IN_PROGRESS',
+    });
+    const person = await adminJsonRequest(port, 'POST', '/api/admin/people', {
+      first_name: 'Elena',
+      last_names: 'Martínez Sintética',
+      email: 'elena.martinez@example.test',
+      province: 'Villa Clara',
+    });
+    assert.equal(activity.statusCode, 201);
+    assert.equal(person.statusCode, 201);
+
+    const sourceLink = await adminJsonRequest(
+      port,
+      'POST',
+      `/api/admin/people/${person.body.person.person_id}/sources`,
+      { source_type: 'CANDIDATE', source_id: 'synthetic-candidate-reference' },
+    );
+    assert.equal(sourceLink.statusCode, 200);
+
+    const enrollment = await adminJsonRequest(port, 'POST', '/api/admin/activity-enrollments', {
+      activity_id: activity.body.activity.activity_id,
+      person_id: person.body.person.person_id,
+      participant_type: 'STUDENT',
+      modality: 'Presencial',
+    });
+    const assessment = await adminJsonRequest(port, 'POST', '/api/admin/academic-assessments', {
+      activity_id: activity.body.activity.activity_id,
+      title: 'Producto final',
+      maximum_score: 100,
+      weight_percent: 100,
+      required: true,
+    });
+    assert.equal(enrollment.statusCode, 201);
+    assert.equal(assessment.statusCode, 201);
+
+    const enrollmentId = enrollment.body.enrollment.activity_enrollment_id;
+    const assessmentId = assessment.body.assessment.academic_assessment_id;
+    const invalidGrade = await adminJsonRequest(
+      port,
+      'PUT',
+      `/api/admin/activity-enrollments/${enrollmentId}/grades/${assessmentId}`,
+      { score: 101 },
+    );
+    assert.equal(invalidGrade.statusCode, 400);
+    assert.equal(invalidGrade.body.error, 'INVALID_GRADE_SCORE');
+
+    const grade = await adminJsonRequest(
+      port,
+      'PUT',
+      `/api/admin/activity-enrollments/${enrollmentId}/grades/${assessmentId}`,
+      { score: 85, feedback: 'Cumple los requisitos del producto.' },
+    );
+    assert.equal(grade.statusCode, 200);
+    assert.equal(grade.body.grade.score, 85);
+    assert.equal(repository.academicCompletionResults.size, 0);
+
+    const completion = await adminJsonRequest(
+      port,
+      'PUT',
+      `/api/admin/activity-enrollments/${enrollmentId}/completion`,
+      { result_status: 'APPROVED', final_score: 85, decision_note: 'Decisión académica manual de prueba.' },
+    );
+    assert.equal(completion.statusCode, 200);
+    assert.equal(completion.body.result.result_status, 'APPROVED');
+
+    const listed = await adminRequest(
+      port,
+      'GET',
+      `/api/admin/activity-enrollments?activity_id=${activity.body.activity.activity_id}`,
+    );
+    assert.equal(listed.statusCode, 200);
+    assert.equal(listed.body.enrollments.length, 1);
+    assert.equal(listed.body.enrollments[0].grades.length, 1);
+    assert.equal(listed.body.enrollments[0].completion_result.result_status, 'APPROVED');
+  });
+});
+
+test('rejects an academic assessment from another activity when grading', async (t) => {
+  await withServer(t, async ({ port }) => {
+    const first = await adminJsonRequest(port, 'POST', '/api/admin/activities', { title: 'Actividad uno' });
+    const second = await adminJsonRequest(port, 'POST', '/api/admin/activities', { title: 'Actividad dos' });
+    const person = await adminJsonRequest(port, 'POST', '/api/admin/people', {
+      first_name: 'Mario',
+      last_names: 'Gómez Sintético',
+    });
+    const enrollment = await adminJsonRequest(port, 'POST', '/api/admin/activity-enrollments', {
+      activity_id: first.body.activity.activity_id,
+      person_id: person.body.person.person_id,
+    });
+    const assessment = await adminJsonRequest(port, 'POST', '/api/admin/academic-assessments', {
+      activity_id: second.body.activity.activity_id,
+      title: 'Evaluación ajena',
+      maximum_score: 10,
+    });
+    const response = await adminJsonRequest(
+      port,
+      'PUT',
+      `/api/admin/activity-enrollments/${enrollment.body.enrollment.activity_enrollment_id}/grades/${assessment.body.assessment.academic_assessment_id}`,
+      { score: 8 },
+    );
+    assert.equal(response.statusCode, 409);
+    assert.equal(response.body.error, 'ASSESSMENT_ACTIVITY_MISMATCH');
+  });
+});
+
 test('rejects unknown offline JSON schema', async (t) => {
   await withServer(t, async ({ port, repository }) => {
     const response = await request(port, 'POST', '/api/submissions/offline-json', {

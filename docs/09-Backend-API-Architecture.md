@@ -30,6 +30,20 @@ Rutas administrativas de la segunda etapa:
 Estas rutas no sustituyen aun las rutas `/api/admin/workshops`. Ambas capas
 coexisten hasta migrar datos y adaptar la interfaz publica con pruebas de regresion.
 
+## Personas y seguimiento academico
+
+- `GET|POST /api/admin/people`
+- `PUT /api/admin/people/:person_id`
+- `POST /api/admin/people/:person_id/sources`
+- `GET|POST /api/admin/activity-enrollments`
+- `GET|POST /api/admin/academic-assessments`
+- `PUT /api/admin/activity-enrollments/:enrollment_id/grades/:assessment_id`
+- `PUT /api/admin/activity-enrollments/:enrollment_id/completion`
+
+Las notas respetan el maximo definido por cada instrumento. El resultado final
+se registra de forma explicita; el API no infiere aprobado o no aprobado mientras
+no exista una politica academica versionada.
+
 ## Decision
 
 El Google Form existente queda congelado. No se modifican preguntas,

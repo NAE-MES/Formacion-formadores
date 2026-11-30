@@ -371,6 +371,88 @@ function createApp({ config, repository }) {
         return sendJson(res, 200, { resource });
       }
 
+      if (req.method === 'GET' && req.url === '/api/admin/people') {
+        await authorizeAdmin(req, config, repository);
+        return sendJson(res, 200, { people: await repository.listPeople() });
+      }
+
+      if (req.method === 'POST' && req.url === '/api/admin/people') {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN', 'INTAKE']);
+        const person = await repository.savePerson(await readJson(req), { actor: admin.username || 'ADMIN_UI' });
+        return sendJson(res, 201, { person });
+      }
+
+      if (req.method === 'PUT' && /^\/api\/admin\/people\/[^/]+$/.test(req.url)) {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN', 'INTAKE']);
+        const personId = decodeURIComponent(req.url.split('/')[4]);
+        const person = await repository.savePerson({ ...(await readJson(req)), person_id: personId }, {
+          actor: admin.username || 'ADMIN_UI',
+        });
+        return sendJson(res, 200, { person });
+      }
+
+      if (req.method === 'POST' && /^\/api\/admin\/people\/[^/]+\/sources$/.test(req.url)) {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN', 'INTAKE']);
+        const personId = decodeURIComponent(req.url.split('/')[4]);
+        const link = await repository.linkPersonSource(personId, await readJson(req), {
+          actor: admin.username || 'ADMIN_UI',
+        });
+        return sendJson(res, 200, { link });
+      }
+
+      if (req.method === 'GET' && req.url.startsWith('/api/admin/activity-enrollments')) {
+        await authorizeAdmin(req, config, repository);
+        const requestUrl = new URL(req.url, 'http://localhost');
+        return sendJson(res, 200, {
+          enrollments: await repository.listActivityEnrollments(requestUrl.searchParams.get('activity_id') || ''),
+        });
+      }
+
+      if (req.method === 'POST' && req.url === '/api/admin/activity-enrollments') {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN', 'INTAKE']);
+        const enrollment = await repository.saveActivityEnrollment(await readJson(req), {
+          actor: admin.username || 'ADMIN_UI',
+        });
+        return sendJson(res, 201, { enrollment });
+      }
+
+      if (req.method === 'GET' && req.url.startsWith('/api/admin/academic-assessments')) {
+        await authorizeAdmin(req, config, repository);
+        const requestUrl = new URL(req.url, 'http://localhost');
+        return sendJson(res, 200, {
+          assessments: await repository.listAcademicAssessments(requestUrl.searchParams.get('activity_id') || ''),
+        });
+      }
+
+      if (req.method === 'POST' && req.url === '/api/admin/academic-assessments') {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN', 'REVIEWER']);
+        const assessment = await repository.saveAcademicAssessment(await readJson(req), {
+          actor: admin.username || 'ADMIN_UI',
+        });
+        return sendJson(res, 201, { assessment });
+      }
+
+      if (req.method === 'PUT' && /^\/api\/admin\/activity-enrollments\/[^/]+\/grades\/[^/]+$/.test(req.url)) {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN', 'REVIEWER']);
+        const segments = req.url.split('/');
+        const grade = await repository.saveAcademicGrade(
+          decodeURIComponent(segments[4]),
+          decodeURIComponent(segments[6]),
+          await readJson(req),
+          { actor: admin.username || 'ADMIN_UI' },
+        );
+        return sendJson(res, 200, { grade });
+      }
+
+      if (req.method === 'PUT' && /^\/api\/admin\/activity-enrollments\/[^/]+\/completion$/.test(req.url)) {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN', 'REVIEWER']);
+        const enrollmentId = decodeURIComponent(req.url.split('/')[4]);
+        const result = await repository.saveAcademicCompletionResult(enrollmentId, await readJson(req), {
+          actor: admin.username || 'ADMIN_UI',
+        });
+        return sendJson(res, 200, { result });
+      }
+
       if (req.method === 'GET' && req.url === '/api/admin/users') {
         await authorizeAdmin(req, config, repository, ['ADMIN']);
         return sendJson(res, 200, { users: await repository.listAdminUsers() });

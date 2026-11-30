@@ -35,6 +35,22 @@ actualiza una sola vez y todas las actividades asociadas reciben la nueva versio
 Los `Workshop` actuales se conservan durante la migracion para no interrumpir la
 web publica ni los registros existentes.
 
+## Personas, inscripciones y evaluacion academica
+
+La tercera capa diferencia la evaluacion del aprendizaje de la evaluacion usada
+para seleccionar postulantes:
+
+- `Person`: identidad transversal de una persona dentro de la plataforma.
+- `PersonSourceLink`: enlace explicito con candidatos o registros preexistentes.
+- `ActivityEnrollment`: participacion de una persona en una actividad.
+- `AcademicAssessment`: instrumento evaluativo configurable por actividad.
+- `AcademicGrade`: nota y retroalimentacion de una persona en un instrumento.
+- `AcademicCompletionResult`: resultado final manual y auditado de la inscripcion.
+
+Los resultados permitidos son `PENDING`, `APPROVED` y `NOT_APPROVED`. Guardar una
+nota no cambia automaticamente el resultado. La escala, ponderaciones obligatorias
+y nota minima permanecen pendientes de una decision funcional aprobada.
+
 ## Modelo implementado en Sprint 1
 
 El modelo converge tres canales de entrada hacia un postulante unico:

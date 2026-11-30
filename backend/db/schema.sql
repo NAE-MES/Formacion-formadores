@@ -346,6 +346,90 @@ create table if not exists activity_resources (
   unique (activity_id, library_resource_id)
 );
 
+create table if not exists people (
+  person_id text primary key,
+  first_name text not null default '',
+  last_names text not null default '',
+  identification_number text not null default '',
+  email text not null default '',
+  phone text not null default '',
+  province text not null default '',
+  municipality text not null default '',
+  institution text not null default '',
+  active boolean not null default true,
+  created_at timestamptz not null,
+  created_by text not null,
+  updated_at timestamptz not null,
+  updated_by text not null
+);
+
+create table if not exists person_source_links (
+  person_source_link_id text primary key,
+  person_id text not null references people(person_id) on delete cascade,
+  source_type text not null,
+  source_id text not null,
+  linked_at timestamptz not null,
+  linked_by text not null,
+  unique (source_type, source_id)
+);
+
+create table if not exists activity_enrollments (
+  activity_enrollment_id text primary key,
+  activity_id text not null references activities(activity_id) on delete cascade,
+  person_id text not null references people(person_id),
+  participant_type text not null default 'STUDENT',
+  modality text not null default '',
+  status text not null default 'ENROLLED',
+  note text not null default '',
+  enrolled_at timestamptz not null,
+  enrolled_by text not null,
+  updated_at timestamptz not null,
+  updated_by text not null,
+  unique (activity_id, person_id)
+);
+
+create table if not exists academic_assessments (
+  academic_assessment_id text primary key,
+  activity_id text not null references activities(activity_id) on delete cascade,
+  title text not null,
+  description text not null default '',
+  maximum_score numeric(8,2),
+  weight_percent numeric(5,2),
+  required boolean not null default true,
+  position integer not null default 0,
+  status text not null default 'ACTIVE',
+  created_at timestamptz not null,
+  created_by text not null,
+  updated_at timestamptz not null,
+  updated_by text not null
+);
+
+create table if not exists academic_grades (
+  academic_grade_id text primary key,
+  activity_enrollment_id text not null references activity_enrollments(activity_enrollment_id) on delete cascade,
+  academic_assessment_id text not null references academic_assessments(academic_assessment_id) on delete cascade,
+  score numeric(8,2),
+  status text not null default 'PENDING',
+  feedback text not null default '',
+  graded_at timestamptz,
+  graded_by text not null default '',
+  updated_at timestamptz not null,
+  updated_by text not null,
+  unique (activity_enrollment_id, academic_assessment_id)
+);
+
+create table if not exists academic_completion_results (
+  academic_completion_result_id text primary key,
+  activity_enrollment_id text not null unique references activity_enrollments(activity_enrollment_id) on delete cascade,
+  final_score numeric(8,2),
+  result_status text not null default 'PENDING',
+  decision_note text not null default '',
+  decided_at timestamptz,
+  decided_by text not null default '',
+  updated_at timestamptz not null,
+  updated_by text not null
+);
+
 create index if not exists idx_submissions_candidate_id on submissions(candidate_id);
 create index if not exists idx_applications_call_id on applications(call_id);
 create index if not exists idx_applications_candidate_id on applications(candidate_id);
@@ -377,6 +461,13 @@ create unique index if not exists uq_library_folders_parent_name
 create index if not exists idx_library_resources_folder_id on library_resources(library_folder_id);
 create index if not exists idx_activity_resources_activity_id on activity_resources(activity_id);
 create index if not exists idx_activity_resources_resource_id on activity_resources(library_resource_id);
+create index if not exists idx_people_email on people(lower(email));
+create index if not exists idx_people_identification on people(identification_number);
+create index if not exists idx_person_source_links_person_id on person_source_links(person_id);
+create index if not exists idx_activity_enrollments_activity_id on activity_enrollments(activity_id);
+create index if not exists idx_activity_enrollments_person_id on activity_enrollments(person_id);
+create index if not exists idx_academic_assessments_activity_id on academic_assessments(activity_id);
+create index if not exists idx_academic_grades_enrollment_id on academic_grades(activity_enrollment_id);
 
 alter table documents add column if not exists reviewed_at timestamptz;
 alter table documents add column if not exists reviewed_by text not null default '';
