@@ -7,6 +7,12 @@ let issueReviewRows = [];
 let issueFieldCatalog = [];
 let preliminaryRankingRows = [];
 let selectionPolicyAnalysis = null;
+let genericActivities = [];
+let libraryResources = [];
+let people = [];
+let activityEnrollments = [];
+let academicAssessments = [];
+let selectedActivityId = '';
 const loadedViews = new Set();
 let selectedId = '';
 let selectedDetail = null;
@@ -209,6 +215,37 @@ const newUsername = document.querySelector('#newUsername');
 const newPassword = document.querySelector('#newPassword');
 const newRole = document.querySelector('#newRole');
 const userFormResult = document.querySelector('#userFormResult');
+const activityForm = document.querySelector('#activityForm');
+const activityTitle = document.querySelector('#activityTitle');
+const activityType = document.querySelector('#activityType');
+const activityStatus = document.querySelector('#activityStatus');
+const activityFormResult = document.querySelector('#activityFormResult');
+const activitiesList = document.querySelector('#activitiesList');
+const libraryResourceForm = document.querySelector('#libraryResourceForm');
+const libraryResourceTitle = document.querySelector('#libraryResourceTitle');
+const libraryResourceType = document.querySelector('#libraryResourceType');
+const libraryResourceVersion = document.querySelector('#libraryResourceVersion');
+const libraryResourceUrl = document.querySelector('#libraryResourceUrl');
+const libraryFormResult = document.querySelector('#libraryFormResult');
+const libraryResourcesList = document.querySelector('#libraryResourcesList');
+const personForm = document.querySelector('#personForm');
+const personFirstName = document.querySelector('#personFirstName');
+const personLastNames = document.querySelector('#personLastNames');
+const personEmail = document.querySelector('#personEmail');
+const personProvince = document.querySelector('#personProvince');
+const personFormResult = document.querySelector('#personFormResult');
+const selectedActivityTitle = document.querySelector('#selectedActivityTitle');
+const enrollmentForm = document.querySelector('#enrollmentForm');
+const enrollmentPerson = document.querySelector('#enrollmentPerson');
+const enrollmentParticipantType = document.querySelector('#enrollmentParticipantType');
+const enrollmentModality = document.querySelector('#enrollmentModality');
+const enrollmentsList = document.querySelector('#enrollmentsList');
+const assessmentForm = document.querySelector('#assessmentForm');
+const assessmentTitle = document.querySelector('#assessmentTitle');
+const assessmentMaximum = document.querySelector('#assessmentMaximum');
+const assessmentWeight = document.querySelector('#assessmentWeight');
+const assessmentsList = document.querySelector('#assessmentsList');
+const trainingOperationResult = document.querySelector('#trainingOperationResult');
 
 loginForm.addEventListener('submit', async event => {
   event.preventDefault();
@@ -303,6 +340,11 @@ quickFilterButtons.forEach(button => button.addEventListener('click', () => appl
 offlineJsonForm.addEventListener('submit', importOfflineJson);
 offlineManualForm.addEventListener('submit', importOfflineManual);
 userForm.addEventListener('submit', createUser);
+activityForm.addEventListener('submit', createGenericActivity);
+libraryResourceForm.addEventListener('submit', createLibraryResource);
+personForm.addEventListener('submit', createPerson);
+enrollmentForm.addEventListener('submit', createEnrollment);
+assessmentForm.addEventListener('submit', createAcademicAssessment);
 tabs.forEach(tab => tab.addEventListener('click', () => showView(tab.dataset.view)));
 
 boot();
@@ -380,6 +422,21 @@ async function loadViewData(viewName) {
     preliminaryRankingRows = selectionPolicyAnalysis?.rows || [];
     populateRankingFacetFilters();
     loadedViews.add('ranking');
+  }
+  if (viewName === 'training' && !loadedViews.has('training')) {
+    const [activitiesResponse, libraryResponse, peopleResponse] = await Promise.all([
+      api('/api/admin/activities'),
+      api('/api/admin/library'),
+      api('/api/admin/people'),
+    ]);
+    genericActivities = activitiesResponse.activities || [];
+    libraryResources = libraryResponse.resources || [];
+    people = peopleResponse.people || [];
+    if (!genericActivities.some(item => item.activity_id === selectedActivityId)) {
+      selectedActivityId = genericActivities[0]?.activity_id || '';
+    }
+    await loadSelectedActivityData();
+    loadedViews.add('training');
   }
 }
 
@@ -460,6 +517,7 @@ function renderLoadedView(name) {
     renderSelectionPolicyPanel();
     renderPreliminaryRanking();
   }
+  if (name === 'training') renderTrainingManagement();
 }
 
 function currentViewName() {
@@ -591,6 +649,204 @@ function manualDocumentsFromForm() {
     },
   ].filter(document => document.original_name || document.storage_reference);
 }
+
+async function loadSelectedActivityData() {
+  if (!selectedActivityId) {
+    activityEnrollments = [];
+    academicAssessments = [];
+    return;
+  }
+  const [enrollmentsResponse, assessmentsResponse] = await Promise.all([
+    api(`/api/admin/activity-enrollments?activity_id=${encodeURIComponent(selectedActivityId)}`),
+    api(`/api/admin/academic-assessments?activity_id=${encodeURIComponent(selectedActivityId)}`),
+  ]);
+  activityEnrollments = enrollmentsResponse.enrollments || [];
+  academicAssessments = assessmentsResponse.assessments || [];
+}
+
+async function reloadTrainingManagement() {
+  loadedViews.delete('training');
+  await loadViewData('training');
+  renderTrainingManagement();
+}
+
+function renderTrainingManagement() {
+  const selected = genericActivities.find(item => item.activity_id === selectedActivityId);
+  activityForm.hidden = !hasRole('ADMIN');
+  libraryResourceForm.hidden = !hasRole('ADMIN');
+  personForm.hidden = !hasRole('ADMIN', 'INTAKE');
+  enrollmentForm.hidden = !hasRole('ADMIN', 'INTAKE');
+  assessmentForm.hidden = !hasRole('ADMIN', 'REVIEWER');
+  activitiesList.innerHTML = genericActivities.length ? genericActivities.map(activity => `
+    <div class="training-row ${activity.activity_id === selectedActivityId ? 'active' : ''}">
+      <div><strong>${escapeHtml(activity.title)}</strong><small>${escapeHtml(activityTypeLabel(activity.activity_type))} · ${escapeHtml(activityStatusLabel(activity.status))}</small></div>
+      <button type="button" data-select-activity="${escapeHtml(activity.activity_id)}">Gestionar</button>
+    </div>
+  `).join('') : '<p class="training-empty">No hay actividades creadas.</p>';
+  selectedActivityTitle.textContent = selected ? selected.title : 'Seleccione una actividad';
+  enrollmentPerson.innerHTML = '<option value="">Seleccione una persona</option>' + people.map(person =>
+    `<option value="${escapeHtml(person.person_id)}">${escapeHtml(`${person.first_name} ${person.last_names}`)}</option>`
+  ).join('');
+
+  libraryResourcesList.innerHTML = libraryResources.length ? libraryResources.map(resource => `
+    <div class="training-row">
+      <div><strong>${escapeHtml(resource.title)}</strong><small>${escapeHtml(resource.resource_type || 'Recurso')} ${resource.version_label ? `· Versión ${escapeHtml(resource.version_label)}` : ''}</small></div>
+      ${selected && hasRole('ADMIN') ? `<button type="button" data-link-resource="${escapeHtml(resource.library_resource_id)}">Vincular</button>` : ''}
+    </div>
+  `).join('') : '<p class="training-empty">La biblioteca está vacía.</p>';
+
+  assessmentsList.innerHTML = academicAssessments.length ? academicAssessments.map(assessment => `
+    <div class="training-row"><div><strong>${escapeHtml(assessment.title)}</strong><small>Máximo: ${assessment.maximum_score ?? 'Sin definir'} · Ponderación: ${assessment.weight_percent ?? 'Sin definir'}%</small></div></div>
+  `).join('') : '<p class="training-empty">No hay evaluaciones para esta actividad.</p>';
+
+  enrollmentsList.innerHTML = selected ? renderAcademicEnrollmentTable() : '<p class="training-empty">Seleccione una actividad.</p>';
+  enrollmentForm.querySelectorAll('input,select,button').forEach(element => { element.disabled = !selected; });
+  assessmentForm.querySelectorAll('input,select,button').forEach(element => { element.disabled = !selected; });
+
+  activitiesList.querySelectorAll('[data-select-activity]').forEach(button => {
+    button.addEventListener('click', async () => {
+      selectedActivityId = button.dataset.selectActivity;
+      await loadSelectedActivityData();
+      renderTrainingManagement();
+    });
+  });
+  libraryResourcesList.querySelectorAll('[data-link-resource]').forEach(button => {
+    button.addEventListener('click', () => linkResourceToSelectedActivity(button.dataset.linkResource));
+  });
+  enrollmentsList.querySelectorAll('[data-save-grade]').forEach(button => {
+    button.addEventListener('click', () => saveGradeFromTraining(button.dataset.enrollmentId, button.dataset.assessmentId));
+  });
+  enrollmentsList.querySelectorAll('[data-save-completion]').forEach(button => {
+    button.addEventListener('click', () => saveCompletionFromTraining(button.dataset.saveCompletion));
+  });
+}
+
+function renderAcademicEnrollmentTable() {
+  if (!activityEnrollments.length) return '<p class="training-empty">No hay personas inscritas.</p>';
+  return `<div class="table-wrap"><table class="training-table"><thead><tr><th>Participante</th>${academicAssessments.map(item => `<th>${escapeHtml(item.title)}</th>`).join('')}<th>Resultado</th></tr></thead><tbody>${activityEnrollments.map(enrollment => {
+    const grades = new Map((enrollment.grades || []).map(item => [item.academic_assessment_id, item]));
+    const completion = enrollment.completion_result || {};
+    return `<tr><td><strong>${escapeHtml(`${enrollment.person?.first_name || ''} ${enrollment.person?.last_names || ''}`.trim())}</strong><small>${escapeHtml(participantTypeLabel(enrollment.participant_type))} · ${escapeHtml(enrollment.modality || '')}</small></td>${academicAssessments.map(assessment => {
+      const grade = grades.get(assessment.academic_assessment_id) || {};
+      const canGrade = hasRole('ADMIN', 'REVIEWER');
+      return `<td><input type="number" min="0" ${assessment.maximum_score == null ? '' : `max="${escapeHtml(assessment.maximum_score)}"`} step="0.01" value="${escapeHtml(grade.score ?? '')}" data-grade-score="${escapeHtml(enrollment.activity_enrollment_id)}|${escapeHtml(assessment.academic_assessment_id)}" style="width:82px" ${canGrade ? '' : 'disabled'}>${canGrade ? `<button class="compact" type="button" data-save-grade data-enrollment-id="${escapeHtml(enrollment.activity_enrollment_id)}" data-assessment-id="${escapeHtml(assessment.academic_assessment_id)}">Guardar</button>` : ''}</td>`;
+    }).join('')}<td><select data-completion-status="${escapeHtml(enrollment.activity_enrollment_id)}" ${hasRole('ADMIN', 'REVIEWER') ? '' : 'disabled'}><option value="PENDING" ${completion.result_status === 'PENDING' || !completion.result_status ? 'selected' : ''}>Pendiente</option><option value="APPROVED" ${completion.result_status === 'APPROVED' ? 'selected' : ''}>Aprobado</option><option value="NOT_APPROVED" ${completion.result_status === 'NOT_APPROVED' ? 'selected' : ''}>No aprobado</option></select><input type="number" min="0" step="0.01" placeholder="Nota final" value="${escapeHtml(completion.final_score ?? '')}" data-final-score="${escapeHtml(enrollment.activity_enrollment_id)}" style="width:92px" ${hasRole('ADMIN', 'REVIEWER') ? '' : 'disabled'}>${hasRole('ADMIN', 'REVIEWER') ? `<button class="compact" type="button" data-save-completion="${escapeHtml(enrollment.activity_enrollment_id)}">Guardar</button>` : ''}</td></tr>`;
+  }).join('')}</tbody></table></div>`;
+}
+
+async function createGenericActivity(event) {
+  event.preventDefault();
+  activityFormResult.textContent = 'Guardando...';
+  try {
+    const response = await api('/api/admin/activities', { method: 'POST', body: {
+      title: activityTitle.value.trim(), activity_type: activityType.value, status: activityStatus.value,
+    } });
+    selectedActivityId = response.activity.activity_id;
+    activityForm.reset();
+    activityFormResult.textContent = 'Actividad creada.';
+    await reloadTrainingManagement();
+  } catch (error) { activityFormResult.textContent = error.message; }
+}
+
+async function createLibraryResource(event) {
+  event.preventDefault();
+  libraryFormResult.textContent = 'Guardando...';
+  try {
+    await api('/api/admin/library/resources', { method: 'POST', body: {
+      title: libraryResourceTitle.value.trim(), resource_type: libraryResourceType.value.trim(),
+      version_label: libraryResourceVersion.value.trim(), public_url: libraryResourceUrl.value.trim(),
+      storage_reference: libraryResourceUrl.value.trim(),
+    } });
+    libraryResourceForm.reset();
+    libraryFormResult.textContent = 'Recurso añadido a la biblioteca.';
+    await reloadTrainingManagement();
+  } catch (error) { libraryFormResult.textContent = error.message; }
+}
+
+async function createPerson(event) {
+  event.preventDefault();
+  personFormResult.textContent = 'Guardando...';
+  try {
+    await api('/api/admin/people', { method: 'POST', body: {
+      first_name: personFirstName.value.trim(), last_names: personLastNames.value.trim(),
+      email: personEmail.value.trim(), province: personProvince.value.trim(),
+    } });
+    personForm.reset();
+    personFormResult.textContent = 'Persona registrada.';
+    await reloadTrainingManagement();
+  } catch (error) { personFormResult.textContent = error.message; }
+}
+
+async function createEnrollment(event) {
+  event.preventDefault();
+  if (!selectedActivityId) return;
+  trainingOperationResult.textContent = 'Inscribiendo...';
+  try {
+    await api('/api/admin/activity-enrollments', { method: 'POST', body: {
+      activity_id: selectedActivityId, person_id: enrollmentPerson.value,
+      participant_type: enrollmentParticipantType.value, modality: enrollmentModality.value,
+    } });
+    trainingOperationResult.textContent = 'Participante inscrito.';
+    await reloadTrainingManagement();
+  } catch (error) { trainingOperationResult.textContent = error.message; }
+}
+
+async function createAcademicAssessment(event) {
+  event.preventDefault();
+  if (!selectedActivityId) return;
+  trainingOperationResult.textContent = 'Guardando evaluación...';
+  try {
+    await api('/api/admin/academic-assessments', { method: 'POST', body: {
+      activity_id: selectedActivityId, title: assessmentTitle.value.trim(),
+      maximum_score: assessmentMaximum.value === '' ? null : Number(assessmentMaximum.value),
+      weight_percent: assessmentWeight.value === '' ? null : Number(assessmentWeight.value),
+    } });
+    assessmentForm.reset();
+    trainingOperationResult.textContent = 'Evaluación creada.';
+    await reloadTrainingManagement();
+  } catch (error) { trainingOperationResult.textContent = error.message; }
+}
+
+async function linkResourceToSelectedActivity(resourceId) {
+  if (!selectedActivityId) return;
+  try {
+    await api(`/api/admin/activities/${encodeURIComponent(selectedActivityId)}/resources`, {
+      method: 'POST', body: { library_resource_id: resourceId },
+    });
+    trainingOperationResult.textContent = 'Recurso vinculado a la actividad.';
+    await reloadTrainingManagement();
+  } catch (error) { trainingOperationResult.textContent = error.message; }
+}
+
+async function saveGradeFromTraining(enrollmentId, assessmentId) {
+  const input = enrollmentsList.querySelector(`[data-grade-score="${cssEscape(`${enrollmentId}|${assessmentId}`)}"]`);
+  try {
+    await api(`/api/admin/activity-enrollments/${encodeURIComponent(enrollmentId)}/grades/${encodeURIComponent(assessmentId)}`, {
+      method: 'PUT', body: { score: input.value === '' ? null : Number(input.value) },
+    });
+    trainingOperationResult.textContent = 'Nota guardada.';
+    await reloadTrainingManagement();
+  } catch (error) { trainingOperationResult.textContent = error.message; }
+}
+
+async function saveCompletionFromTraining(enrollmentId) {
+  const status = enrollmentsList.querySelector(`[data-completion-status="${cssEscape(enrollmentId)}"]`).value;
+  const scoreInput = enrollmentsList.querySelector(`[data-final-score="${cssEscape(enrollmentId)}"]`);
+  try {
+    await api(`/api/admin/activity-enrollments/${encodeURIComponent(enrollmentId)}/completion`, {
+      method: 'PUT', body: {
+        result_status: status, final_score: scoreInput.value === '' ? null : Number(scoreInput.value),
+        decision_note: 'Resultado registrado desde la gestión de formación.',
+      },
+    });
+    trainingOperationResult.textContent = 'Resultado final guardado.';
+    await reloadTrainingManagement();
+  } catch (error) { trainingOperationResult.textContent = error.message; }
+}
+
+function activityTypeLabel(value) { return ({ WORKSHOP: 'Taller', COURSE: 'Curso', MEETING: 'Encuentro', OTHER: 'Otra' }[value] || value); }
+function activityStatusLabel(value) { return ({ DRAFT: 'Borrador', SCHEDULED: 'Programada', IN_PROGRESS: 'En curso', COMPLETED: 'Completada', CANCELLED: 'Cancelada' }[value] || value); }
+function participantTypeLabel(value) { return ({ STUDENT: 'Estudiante', FACILITATOR: 'Facilitador', GUEST: 'Invitado', ORGANIZER: 'Organizador' }[value] || value); }
 
 async function loadUsers() {
   if (!hasRole('ADMIN')) return;

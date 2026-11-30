@@ -228,6 +228,8 @@ test('serves dedicated login, home stats page and protects admin console', async
     const admin = await rawRequestWithHeaders(port, 'GET', '/admin', undefined, { cookie });
     assert.equal(admin.statusCode, 200);
     assert.match(admin.body, /Sistema de postulaciones/);
+    assert.match(admin.body, /Actividades formativas/);
+    assert.match(admin.body, /Biblioteca independiente/);
 
     const expedienteList = await rawRequestWithHeaders(port, 'GET', '/admin/expedientes', undefined, { cookie });
     assert.equal(expedienteList.statusCode, 200);

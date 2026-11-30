@@ -126,6 +126,29 @@
         color: #a13333;
       }
 
+      .training-layout { display: grid; gap: 18px; }
+      .training-band { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px; }
+      .training-band h2 { color: var(--blue); font-size: 1.15rem; margin-bottom: 4px; }
+      .training-band h3 { color: var(--blue); font-size: 0.95rem; margin-bottom: 10px; }
+      .training-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: end; margin-top: 14px; }
+      .training-form label { display: grid; gap: 5px; color: var(--muted); font-size: 0.78rem; font-weight: 600; }
+      .training-form input, .training-form select { min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font: inherit; }
+      .training-form button { min-height: 38px; }
+      .training-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+      .training-list { display: grid; gap: 8px; margin-top: 12px; }
+      .training-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; border-top: 1px solid var(--line); padding: 10px 0; }
+      .training-row:first-child { border-top: 0; }
+      .training-row strong { display: block; }
+      .training-row small { color: var(--muted); }
+      .training-row.active { border-left: 3px solid var(--blue); padding-left: 10px; }
+      .training-empty { color: var(--muted); padding: 12px 0; }
+      .training-table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+      .training-table th, .training-table td { border-bottom: 1px solid var(--line); padding: 9px 7px; text-align: left; vertical-align: top; }
+      .training-result { min-height: 20px; color: var(--muted); margin-top: 8px; }
+      @media (max-width: 900px) {
+        .training-form, .training-columns { grid-template-columns: 1fr; }
+      }
+
       /* ============================================================
          SHELL
          ============================================================ */
@@ -1199,6 +1222,7 @@
           <button class="ghost" type="button" data-view="issues">Incidencias</button>
           <button class="ghost" type="button" data-view="matrix">Matriz técnica</button>
           <button class="ghost" type="button" data-view="ranking">Ranking preliminar</button>
+          <button class="ghost" type="button" data-view="training">Formación</button>
           <button class="ghost" type="button" data-view="intake">Entrada offline</button>
           <button class="ghost" type="button" data-view="users">Administración</button>
           <button id="logoutButton" class="ghost" type="button" hidden>Cerrar sesión</button>
@@ -1392,6 +1416,78 @@
               <thead><tr><th></th><th>Pos.</th><th>Postulante</th><th>Puntaje</th><th>Provincia</th><th>Institución</th><th>Validación</th><th>Propuesta</th><th>Corte</th><th>Estado</th><th>Motivo</th></tr></thead>
               <tbody id="preliminaryRankingTable"></tbody>
             </table>
+          </div>
+        </section>
+
+        <!-- VIEW: GENERIC TRAINING MANAGEMENT -->
+        <section id="view-training" class="view">
+          <div class="training-layout">
+            <section class="training-band">
+              <h2>Actividades formativas</h2>
+              <p class="muted">Cree actividades y seleccione una para gestionar participantes y evaluación.</p>
+              <form id="activityForm" class="training-form">
+                <label>Nombre<input id="activityTitle" type="text" required /></label>
+                <label>Tipo<select id="activityType"><option value="WORKSHOP">Taller</option><option value="COURSE">Curso</option><option value="MEETING">Encuentro</option><option value="OTHER">Otra</option></select></label>
+                <label>Estado<select id="activityStatus"><option value="DRAFT">Borrador</option><option value="SCHEDULED">Programada</option><option value="IN_PROGRESS">En curso</option><option value="COMPLETED">Completada</option><option value="CANCELLED">Cancelada</option></select></label>
+                <button type="submit">Crear actividad</button>
+              </form>
+              <p id="activityFormResult" class="training-result"></p>
+              <div id="activitiesList" class="training-list"></div>
+            </section>
+
+            <div class="training-columns">
+              <section class="training-band">
+                <h3>Biblioteca independiente</h3>
+                <form id="libraryResourceForm" class="training-form">
+                  <label>Título<input id="libraryResourceTitle" type="text" required /></label>
+                  <label>Tipo<input id="libraryResourceType" type="text" placeholder="PDF, DOCX..." /></label>
+                  <label>Versión<input id="libraryResourceVersion" type="text" /></label>
+                  <label>URL o referencia<input id="libraryResourceUrl" type="text" /></label>
+                  <button type="submit">Añadir recurso</button>
+                </form>
+                <p id="libraryFormResult" class="training-result"></p>
+                <div id="libraryResourcesList" class="training-list"></div>
+              </section>
+
+              <section class="training-band">
+                <h3>Registrar persona</h3>
+                <form id="personForm" class="training-form">
+                  <label>Nombre<input id="personFirstName" type="text" required /></label>
+                  <label>Apellidos<input id="personLastNames" type="text" required /></label>
+                  <label>Correo<input id="personEmail" type="email" /></label>
+                  <label>Provincia<input id="personProvince" type="text" /></label>
+                  <button type="submit">Registrar persona</button>
+                </form>
+                <p id="personFormResult" class="training-result"></p>
+              </section>
+            </div>
+
+            <section class="training-band">
+              <h2 id="selectedActivityTitle">Seleccione una actividad</h2>
+              <div class="training-columns">
+                <div>
+                  <h3>Participantes</h3>
+                  <form id="enrollmentForm" class="training-form">
+                    <label>Persona<select id="enrollmentPerson" required></select></label>
+                    <label>Tipo<select id="enrollmentParticipantType"><option value="STUDENT">Estudiante</option><option value="FACILITATOR">Facilitador</option><option value="GUEST">Invitado</option><option value="ORGANIZER">Organizador</option></select></label>
+                    <label>Modalidad<select id="enrollmentModality"><option value="Presencial">Presencial</option><option value="Virtual">Virtual</option></select></label>
+                    <button type="submit">Inscribir</button>
+                  </form>
+                  <div id="enrollmentsList" class="training-list"></div>
+                </div>
+                <div>
+                  <h3>Evaluaciones</h3>
+                  <form id="assessmentForm" class="training-form">
+                    <label>Evaluación<input id="assessmentTitle" type="text" required /></label>
+                    <label>Nota máxima<input id="assessmentMaximum" type="number" min="0.01" step="0.01" /></label>
+                    <label>Ponderación %<input id="assessmentWeight" type="number" min="0" max="100" step="0.01" /></label>
+                    <button type="submit">Crear evaluación</button>
+                  </form>
+                  <div id="assessmentsList" class="training-list"></div>
+                </div>
+              </div>
+              <p id="trainingOperationResult" class="training-result"></p>
+            </section>
           </div>
         </section>
 
