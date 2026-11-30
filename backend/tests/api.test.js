@@ -1524,6 +1524,90 @@ test('reprocessing same Google source reference updates normalized data without 
   });
 });
 
+test('groups multiple submissions under one application without losing their raw payloads', async (t) => {
+  await withServer(t, async ({ port, repository }) => {
+    await request(port, 'POST', '/api/submissions/google-form', {
+      sourceReference: 'application-delivery-1',
+      responses: validResponses(),
+      documents: requiredDocuments(),
+    });
+    await request(port, 'POST', '/api/submissions/google-form', {
+      sourceReference: 'application-delivery-2',
+      responses: validResponses({ 'FDF-43': 'Second delivery with additional information.' }),
+      documents: requiredDocuments(),
+    });
+
+    const createdCall = await adminJsonRequest(port, 'POST', '/api/admin/calls', {
+      code: 'FDF-2027',
+      name: 'Formación de Formadores 2027',
+      status: 'OPEN',
+    });
+    assert.equal(createdCall.statusCode, 201);
+
+    const candidate = Array.from(repository.candidates.values())[0];
+    const createdApplication = await adminJsonRequest(port, 'POST', '/api/admin/applications', {
+      call_id: createdCall.body.call.call_id,
+      candidate_id: candidate.candidate_id,
+    });
+    assert.equal(createdApplication.statusCode, 201);
+
+    const applicationId = createdApplication.body.application.application_id;
+    for (const submission of repository.submissions.values()) {
+      const associated = await adminJsonRequest(
+        port,
+        'POST',
+        `/api/admin/applications/${encodeURIComponent(applicationId)}/submissions`,
+        { submission_id: submission.submission_id, note: 'Verified association.' },
+      );
+      assert.equal(associated.statusCode, 200);
+    }
+
+    const listed = await adminRequest(port, 'GET', `/api/admin/applications?call_id=${createdCall.body.call.call_id}`);
+    assert.equal(listed.statusCode, 200);
+    assert.equal(listed.body.applications.length, 1);
+    assert.equal(listed.body.applications[0].submissions.length, 2);
+    assert.equal(repository.raws.size, 2);
+  });
+});
+
+test('rejects associating a submission with another candidates application', async (t) => {
+  await withServer(t, async ({ port, repository }) => {
+    await request(port, 'POST', '/api/submissions/google-form', {
+      sourceReference: 'candidate-a-delivery',
+      responses: validResponses(),
+      documents: requiredDocuments(),
+    });
+    await request(port, 'POST', '/api/submissions/google-form', {
+      sourceReference: 'candidate-b-delivery',
+      responses: validResponses({
+        'FDF-01': 'Beatriz',
+        'FDF-05': 'SYN-0002',
+        'FDF-07': 'beatriz@example.test',
+      }),
+      documents: requiredDocuments(),
+    });
+    const call = await adminJsonRequest(port, 'POST', '/api/admin/calls', {
+      code: 'FDF-2028',
+      name: 'Formación de Formadores 2028',
+    });
+    const candidates = Array.from(repository.candidates.values());
+    const application = await adminJsonRequest(port, 'POST', '/api/admin/applications', {
+      call_id: call.body.call.call_id,
+      candidate_id: candidates[0].candidate_id,
+    });
+    const foreignSubmission = Array.from(repository.submissions.values())
+      .find(item => item.candidate_id === candidates[1].candidate_id);
+    const response = await adminJsonRequest(
+      port,
+      'POST',
+      `/api/admin/applications/${application.body.application.application_id}/submissions`,
+      { submission_id: foreignSubmission.submission_id },
+    );
+    assert.equal(response.statusCode, 409);
+    assert.equal(response.body.error, 'CANDIDATE_MISMATCH');
+  });
+});
+
 test('rejects unknown offline JSON schema', async (t) => {
   await withServer(t, async ({ port, repository }) => {
     const response = await request(port, 'POST', '/api/submissions/offline-json', {

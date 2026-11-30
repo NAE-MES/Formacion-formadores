@@ -1,5 +1,25 @@
 # 03 - Data Model
 
+## Generalizacion incremental (iniciada en noviembre de 2026)
+
+La separacion entre la postulacion logica y sus entregas se modela sin eliminar
+las entidades originales:
+
+- `Candidate`: persona normalizada existente. Se conserva durante la transicion.
+- `Call`: convocatoria o proceso al que se puede postular una persona.
+- `Application`: postulacion unica de un candidato a una convocatoria.
+- `Submission`: entrega recibida por un canal. Una postulacion puede agrupar varias.
+- `ApplicationSubmission`: asociacion auditada entre una entrega y su postulacion.
+
+`Application` tiene unicidad por `call_id + candidate_id`. Cada `Submission` solo
+puede estar asociada a una postulacion, pero puede ser reasociada manualmente con
+auditoria cuando se compruebe un error. La reasociacion se rechaza si el candidato
+normalizado del envio no coincide con el candidato de la postulacion.
+
+Esta capa no modifica todavia la evaluacion de seleccion existente. Las proximas
+capas previstas son actividades genericas, biblioteca documental independiente e
+inscripcion/evaluacion academica.
+
 ## Modelo implementado en Sprint 1
 
 El modelo converge tres canales de entrada hacia un postulante unico:

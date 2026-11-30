@@ -263,6 +263,44 @@ function createApp({ config, repository }) {
         return sendJson(res, 200, { status: 'ok' });
       }
 
+      if (req.method === 'GET' && req.url === '/api/admin/calls') {
+        await authorizeAdmin(req, config, repository);
+        return sendJson(res, 200, { calls: await repository.listCalls() });
+      }
+
+      if (req.method === 'POST' && req.url === '/api/admin/calls') {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN']);
+        const call = await repository.createCall(await readJson(req), { actor: admin.username || 'ADMIN_UI' });
+        return sendJson(res, 201, { call });
+      }
+
+      if (req.method === 'GET' && req.url.startsWith('/api/admin/applications')) {
+        await authorizeAdmin(req, config, repository);
+        const requestUrl = new URL(req.url, 'http://localhost');
+        return sendJson(res, 200, {
+          applications: await repository.listApplications(requestUrl.searchParams.get('call_id') || ''),
+        });
+      }
+
+      if (req.method === 'POST' && req.url === '/api/admin/applications') {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN', 'INTAKE']);
+        const application = await repository.createApplication(await readJson(req), {
+          actor: admin.username || 'ADMIN_UI',
+        });
+        return sendJson(res, 201, { application });
+      }
+
+      if (req.method === 'POST' && /^\/api\/admin\/applications\/[^/]+\/submissions$/.test(req.url)) {
+        const admin = await authorizeAdmin(req, config, repository, ['ADMIN', 'INTAKE']);
+        const applicationId = decodeURIComponent(req.url.split('/')[4]);
+        const payload = await readJson(req);
+        const association = await repository.associateSubmission(applicationId, payload.submission_id, {
+          actor: admin.username || 'ADMIN_UI',
+          note: payload.note || '',
+        });
+        return sendJson(res, 200, { association });
+      }
+
       if (req.method === 'GET' && req.url === '/api/admin/users') {
         await authorizeAdmin(req, config, repository, ['ADMIN']);
         return sendJson(res, 200, { users: await repository.listAdminUsers() });

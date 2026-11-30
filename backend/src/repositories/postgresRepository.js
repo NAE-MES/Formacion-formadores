@@ -419,6 +419,141 @@ class PostgresRepository {
     return result.rows[0];
   }
 
+  async listCalls() {
+    const result = await this.pool.query('select * from calls order by created_at desc, code');
+    return result.rows;
+  }
+
+  async createCall(payload, { actor } = {}) {
+    const code = String(payload.code || '').trim().toUpperCase();
+    const name = String(payload.name || '').trim();
+    if (!code || !name) throw repositoryError(400, 'INVALID_CALL', 'Call code and name are required.');
+    const now = new Date().toISOString();
+    const callId = payload.call_id || `call_${hash(code)}`;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query(
+        `insert into calls (
+          call_id, code, name, description, status, opens_at, closes_at,
+          created_at, created_by, updated_at, updated_by
+        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$8,$9)
+        returning *`,
+        [callId, code, name, String(payload.description || ''), payload.status || 'DRAFT',
+          payload.opens_at || null, payload.closes_at || null, now, actor || 'ADMIN'],
+      );
+      await insertAuditEvent(client, {
+        action: 'CALL_CREATED', entityType: 'Call', entityId: callId, actor,
+        previousValue: null, newValue: result.rows[0], reason: 'Call created.',
+      });
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (error.code === '23505') throw repositoryError(409, 'CALL_CODE_EXISTS', 'Call code already exists.');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listApplications(callId = '') {
+    const values = [];
+    const filter = callId ? 'where a.call_id = $1' : '';
+    if (callId) values.push(callId);
+    const [applications, links] = await Promise.all([
+      this.pool.query(
+        `select a.*, row_to_json(c) as candidate
+         from applications a join candidates c on c.candidate_id = a.candidate_id
+         ${filter} order by a.updated_at desc`, values,
+      ),
+      this.pool.query(
+        `select aps.*, row_to_json(s) as submission
+         from application_submissions aps
+         join submissions s on s.submission_id = aps.submission_id
+         order by s.received_at`,
+      ),
+    ]);
+    return applications.rows.map(application => ({
+      ...application,
+      submissions: links.rows.filter(link => link.application_id === application.application_id),
+    }));
+  }
+
+  async createApplication(payload, { actor } = {}) {
+    const now = new Date().toISOString();
+    const applicationId = payload.application_id || `application_${hash(`${payload.call_id}|${payload.candidate_id}`)}`;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query(
+        `insert into applications (
+          application_id, call_id, candidate_id, status, note,
+          created_at, created_by, updated_at, updated_by
+        ) values ($1,$2,$3,$4,$5,$6,$7,$6,$7)
+        on conflict (call_id, candidate_id) do update set updated_at = applications.updated_at
+        returning *`,
+        [applicationId, payload.call_id, payload.candidate_id, payload.status || 'RECEIVED',
+          String(payload.note || ''), now, actor || 'ADMIN'],
+      );
+      await insertAuditEvent(client, {
+        action: 'APPLICATION_CREATED', entityType: 'Application', entityId: result.rows[0].application_id,
+        actor, previousValue: null, newValue: result.rows[0], reason: 'Application created.',
+      });
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (error.code === '23503') throw repositoryError(404, 'APPLICATION_PARENT_NOT_FOUND', 'Call or candidate not found.');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async associateSubmission(applicationId, submissionId, { actor, note } = {}) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const application = await client.query('select * from applications where application_id = $1 for update', [applicationId]);
+      const submission = await client.query('select * from submissions where submission_id = $1 for update', [submissionId]);
+      if (!application.rowCount) throw repositoryError(404, 'APPLICATION_NOT_FOUND', 'Application not found.');
+      if (!submission.rowCount) throw repositoryError(404, 'SUBMISSION_NOT_FOUND', 'Submission not found.');
+      if (submission.rows[0].candidate_id && submission.rows[0].candidate_id !== application.rows[0].candidate_id) {
+        throw repositoryError(409, 'CANDIDATE_MISMATCH', 'Submission belongs to a different candidate.');
+      }
+      const previous = await client.query('select * from application_submissions where submission_id = $1', [submissionId]);
+      const now = new Date().toISOString();
+      const linkId = `application_submission_${hash(submissionId)}`;
+      const result = await client.query(
+        `insert into application_submissions (
+          application_submission_id, application_id, submission_id, association_type,
+          associated_at, associated_by, note
+        ) values ($1,$2,$3,'MANUAL',$4,$5,$6)
+        on conflict (submission_id) do update set
+          application_id = excluded.application_id,
+          association_type = excluded.association_type,
+          associated_at = excluded.associated_at,
+          associated_by = excluded.associated_by,
+          note = excluded.note
+        returning *`,
+        [linkId, applicationId, submissionId, now, actor || 'ADMIN', String(note || '')],
+      );
+      await insertAuditEvent(client, {
+        action: previous.rowCount ? 'APPLICATION_SUBMISSION_REASSOCIATED' : 'APPLICATION_SUBMISSION_ASSOCIATED',
+        entityType: 'ApplicationSubmission', entityId: result.rows[0].application_submission_id,
+        actor, previousValue: previous.rows[0] || null, newValue: result.rows[0], reason: note,
+      });
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async ensureDefaultWorkshops(workshops, defaultMaterials, actor) {
     const existing = await this.pool.query('select count(*)::int as count from workshops');
     if (existing.rows[0]?.count > 0) return;
@@ -2168,6 +2303,13 @@ function validateAdminRole(role) {
 
 function hash(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
+}
+
+function repositoryError(statusCode, code, message) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  error.code = code;
+  return error;
 }
 
 function normalizeUsername(username) {

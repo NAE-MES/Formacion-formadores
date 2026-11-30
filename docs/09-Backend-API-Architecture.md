@@ -1,5 +1,19 @@
 # 09 - Backend API Architecture
 
+## Convocatorias y postulaciones logicas
+
+Rutas administrativas incorporadas para la transicion al modelo general:
+
+- `GET /api/admin/calls`
+- `POST /api/admin/calls` (`ADMIN`)
+- `GET /api/admin/applications?call_id=...`
+- `POST /api/admin/applications` (`ADMIN`, `INTAKE`)
+- `POST /api/admin/applications/:application_id/submissions` (`ADMIN`, `INTAKE`)
+
+La ultima operacion es explicita, comprueba la identidad normalizada y registra
+la asociacion o reasociacion en auditoria. No realiza fusiones por coincidencias
+debiles de nombre, correo o institucion.
+
 ## Decision
 
 El Google Form existente queda congelado. No se modifican preguntas,

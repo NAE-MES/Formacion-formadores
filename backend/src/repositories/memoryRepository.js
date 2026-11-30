@@ -2,6 +2,9 @@ class MemoryRepository {
   constructor() {
     this.candidates = new Map();
     this.submissions = new Map();
+    this.calls = new Map();
+    this.applications = new Map();
+    this.applicationSubmissions = new Map();
     this.raws = new Map();
     this.responses = new Map();
     this.documents = new Map();
@@ -95,6 +98,108 @@ class MemoryRepository {
       open_issues: Array.from(this.issues.values())
         .filter(item => ['OPEN', 'NEEDS_SOURCE_REVIEW'].includes(item.review_status || 'OPEN')).length,
     };
+  }
+
+  async listCalls() {
+    return Array.from(this.calls.values())
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  }
+
+  async createCall(payload, { actor } = {}) {
+    const code = String(payload.code || '').trim().toUpperCase();
+    const name = String(payload.name || '').trim();
+    if (!code || !name) throw repositoryError(400, 'INVALID_CALL', 'Call code and name are required.');
+    if (Array.from(this.calls.values()).some(item => item.code === code)) {
+      throw repositoryError(409, 'CALL_CODE_EXISTS', 'Call code already exists.');
+    }
+    const now = new Date().toISOString();
+    const call = {
+      call_id: payload.call_id || `call_${stableHash(code)}`,
+      code,
+      name,
+      description: String(payload.description || ''),
+      status: payload.status || 'DRAFT',
+      opens_at: payload.opens_at || null,
+      closes_at: payload.closes_at || null,
+      created_at: now,
+      created_by: actor || 'ADMIN',
+      updated_at: now,
+      updated_by: actor || 'ADMIN',
+    };
+    this.calls.set(call.call_id, call);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      'CALL_CREATED', 'Call', call.call_id, actor, null, call, 'Call created.',
+    ));
+    return call;
+  }
+
+  async listApplications(callId = '') {
+    return Array.from(this.applications.values())
+      .filter(item => !callId || item.call_id === callId)
+      .map(application => ({
+        ...application,
+        candidate: this.candidates.get(application.candidate_id) || null,
+        submissions: Array.from(this.applicationSubmissions.values())
+          .filter(link => link.application_id === application.application_id)
+          .map(link => ({ ...link, submission: this.submissions.get(link.submission_id) || null }))
+          .sort((a, b) => String(a.submission?.received_at || '').localeCompare(String(b.submission?.received_at || ''))),
+      }))
+      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+  }
+
+  async createApplication(payload, { actor } = {}) {
+    const call = this.calls.get(payload.call_id);
+    const candidate = this.candidates.get(payload.candidate_id);
+    if (!call) throw repositoryError(404, 'CALL_NOT_FOUND', 'Call not found.');
+    if (!candidate) throw repositoryError(404, 'CANDIDATE_NOT_FOUND', 'Candidate not found.');
+    const existing = Array.from(this.applications.values()).find(item =>
+      item.call_id === payload.call_id && item.candidate_id === payload.candidate_id
+    );
+    if (existing) return existing;
+    const now = new Date().toISOString();
+    const application = {
+      application_id: payload.application_id || `application_${stableHash(`${payload.call_id}|${payload.candidate_id}`)}`,
+      call_id: payload.call_id,
+      candidate_id: payload.candidate_id,
+      status: payload.status || 'RECEIVED',
+      note: String(payload.note || ''),
+      created_at: now,
+      created_by: actor || 'ADMIN',
+      updated_at: now,
+      updated_by: actor || 'ADMIN',
+    };
+    this.applications.set(application.application_id, application);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      'APPLICATION_CREATED', 'Application', application.application_id, actor, null, application, 'Application created.',
+    ));
+    return application;
+  }
+
+  async associateSubmission(applicationId, submissionId, { actor, note } = {}) {
+    const application = this.applications.get(applicationId);
+    const submission = this.submissions.get(submissionId);
+    if (!application) throw repositoryError(404, 'APPLICATION_NOT_FOUND', 'Application not found.');
+    if (!submission) throw repositoryError(404, 'SUBMISSION_NOT_FOUND', 'Submission not found.');
+    if (submission.candidate_id && submission.candidate_id !== application.candidate_id) {
+      throw repositoryError(409, 'CANDIDATE_MISMATCH', 'Submission belongs to a different candidate.');
+    }
+    const previous = Array.from(this.applicationSubmissions.values()).find(item => item.submission_id === submissionId) || null;
+    if (previous) this.applicationSubmissions.delete(previous.application_submission_id);
+    const link = {
+      application_submission_id: `application_submission_${stableHash(submissionId)}`,
+      application_id: applicationId,
+      submission_id: submissionId,
+      association_type: 'MANUAL',
+      associated_at: new Date().toISOString(),
+      associated_by: actor || 'ADMIN',
+      note: String(note || ''),
+    };
+    this.applicationSubmissions.set(link.application_submission_id, link);
+    this.auditEvents.set(`audit_${this.auditEvents.size + 1}`, auditEvent(
+      previous ? 'APPLICATION_SUBMISSION_REASSOCIATED' : 'APPLICATION_SUBMISSION_ASSOCIATED',
+      'ApplicationSubmission', link.application_submission_id, actor, previous, link, note,
+    ));
+    return link;
   }
 
   async ensureBootstrapAdminUser({ username, password, role }) {
@@ -1134,6 +1239,13 @@ function stableHash(value) {
     hashValue = ((hashValue << 5) - hashValue + source.charCodeAt(index)) | 0;
   }
   return Math.abs(hashValue).toString(16).padStart(8, '0');
+}
+
+function repositoryError(statusCode, code, message) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  error.code = code;
+  return error;
 }
 
 function latestEligibility(items) {

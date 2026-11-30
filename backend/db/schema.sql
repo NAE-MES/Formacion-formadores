@@ -22,6 +22,44 @@ create table if not exists submissions (
   updated_at timestamptz not null
 );
 
+create table if not exists calls (
+  call_id text primary key,
+  code text not null unique,
+  name text not null,
+  description text not null default '',
+  status text not null default 'DRAFT',
+  opens_at timestamptz,
+  closes_at timestamptz,
+  created_at timestamptz not null,
+  created_by text not null,
+  updated_at timestamptz not null,
+  updated_by text not null
+);
+
+create table if not exists applications (
+  application_id text primary key,
+  call_id text not null references calls(call_id),
+  candidate_id text not null references candidates(candidate_id),
+  status text not null default 'RECEIVED',
+  note text not null default '',
+  created_at timestamptz not null,
+  created_by text not null,
+  updated_at timestamptz not null,
+  updated_by text not null,
+  unique (call_id, candidate_id)
+);
+
+create table if not exists application_submissions (
+  application_submission_id text primary key,
+  application_id text not null references applications(application_id) on delete cascade,
+  submission_id text not null references submissions(submission_id),
+  association_type text not null default 'MANUAL',
+  associated_at timestamptz not null,
+  associated_by text not null,
+  note text not null default '',
+  unique (submission_id)
+);
+
 create table if not exists submission_raws (
   submission_raw_id text primary key,
   submission_id text not null references submissions(submission_id),
@@ -233,6 +271,9 @@ create table if not exists workshop_registration_participations (
 );
 
 create index if not exists idx_submissions_candidate_id on submissions(candidate_id);
+create index if not exists idx_applications_call_id on applications(call_id);
+create index if not exists idx_applications_candidate_id on applications(candidate_id);
+create index if not exists idx_application_submissions_application_id on application_submissions(application_id);
 create index if not exists idx_candidate_responses_candidate_id on candidate_responses(candidate_id);
 create index if not exists idx_documents_candidate_id on documents(candidate_id);
 create index if not exists idx_normalization_issues_submission_id on normalization_issues(submission_id);
